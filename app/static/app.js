@@ -22,7 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
     workflows: {},
     pendingApprovalsCount: 0,
     sessions: [],
-    isAdmin: false,
+    isAdmin: true,
     theme: localStorage.getItem('atlas_theme') || 'light',
     isTaskRunning: false,
     currentSources: [],
@@ -98,6 +98,7 @@ document.addEventListener('DOMContentLoaded', () => {
     bindHomeEvents();
     bindAssistantEvents();
     bindApprovalsEvents();
+    bindLibraryEvents();
     loadDashboardData();
   }
 
@@ -156,6 +157,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (response.status === 403) {
+        state.isAdmin = false;
+        if (typeof applyAdminControlsVisibility === 'function') {
+          applyAdminControlsVisibility(false);
+        }
         showToast('Access denied (403). Admin permissions required for this action.', 'toast-attention');
         return { ok: false, status: 403, data: null };
       }
@@ -1255,6 +1260,290 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  // =============================================================================
+  // SCREEN 4: LIBRARY & KNOWLEDGE BASE MANAGEMENT CONTROLLER
+  // =============================================================================
+  let libraryDocs = [];
+  let selectedUploadFile = null;
+
+  const libStatDocs = document.getElementById('lib-stat-docs');
+  const libStatChunks = document.getElementById('lib-stat-chunks');
+  const libStatAdminCard = document.getElementById('lib-stat-admin-card');
+  const libStatAdminStatus = document.getElementById('lib-stat-admin-status');
+  const libAdminControls = document.getElementById('lib-admin-controls');
+  const btnLibRebuild = document.getElementById('btn-lib-rebuild');
+  const libDropzone = document.getElementById('lib-dropzone');
+  const libFileInput = document.getElementById('lib-file-input');
+  const dropzoneSelectedFile = document.getElementById('dropzone-selected-file');
+  const dropzoneBody = libDropzone ? libDropzone.querySelector('.dropzone-body') : null;
+  const selectedFilename = document.getElementById('selected-filename');
+  const btnLibUploadConfirm = document.getElementById('btn-lib-upload-confirm');
+  const btnLibUploadCancel = document.getElementById('btn-lib-upload-cancel');
+  const libUploadStatus = document.getElementById('lib-upload-status');
+  const libTableSearchInput = document.getElementById('lib-table-search-input');
+  const libDocsTbody = document.getElementById('lib-docs-tbody');
+
+  function bindLibraryEvents() {
+    if (libDropzone && libFileInput) {
+      libDropzone.addEventListener('click', (e) => {
+        if (e.target.closest('#dropzone-selected-file')) return;
+        libFileInput.click();
+      });
+
+      libDropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        libDropzone.classList.add('drag-active');
+      });
+
+      libDropzone.addEventListener('dragleave', () => {
+        libDropzone.classList.remove('drag-active');
+      });
+
+      libDropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        libDropzone.classList.remove('drag-active');
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          handleFileSelection(e.dataTransfer.files[0]);
+        }
+      });
+
+      libFileInput.addEventListener('change', () => {
+        if (libFileInput.files && libFileInput.files.length > 0) {
+          handleFileSelection(libFileInput.files[0]);
+        }
+      });
+    }
+
+    if (btnLibUploadCancel) {
+      btnLibUploadCancel.addEventListener('click', resetUploadZone);
+    }
+
+    if (btnLibUploadConfirm) {
+      btnLibUploadConfirm.addEventListener('click', () => performUpload(false));
+    }
+
+    if (btnLibRebuild) {
+      btnLibRebuild.addEventListener('click', triggerIndexRebuild);
+    }
+
+    if (libTableSearchInput) {
+      libTableSearchInput.addEventListener('input', () => {
+        const query = libTableSearchInput.value.toLowerCase().trim();
+        const filtered = libraryDocs.filter(d => (d.filename || '').toLowerCase().includes(query));
+        renderDocsTable(filtered);
+      });
+    }
+  }
+
+  function handleFileSelection(file) {
+    selectedUploadFile = file;
+    if (selectedFilename) selectedFilename.textContent = file.name;
+    if (dropzoneBody) dropzoneBody.classList.add('hidden');
+    if (dropzoneSelectedFile) dropzoneSelectedFile.classList.remove('hidden');
+    if (libUploadStatus) libUploadStatus.innerHTML = '';
+  }
+
+  function resetUploadZone() {
+    selectedUploadFile = null;
+    if (libFileInput) libFileInput.value = '';
+    if (dropzoneBody) dropzoneBody.classList.remove('hidden');
+    if (dropzoneSelectedFile) dropzoneSelectedFile.classList.add('hidden');
+    if (libUploadStatus) libUploadStatus.innerHTML = '';
+  }
+
+  function checkAdminStatus() {
+    // Open dev mode without keys defaults to admin. If a non-admin key is used,
+    // any 403 response automatically revokes admin controls and updates status.
+    applyAdminControlsVisibility(state.isAdmin);
+  }
+
+  function applyAdminControlsVisibility(isAdmin) {
+    state.isAdmin = isAdmin;
+
+    const adminElements = document.querySelectorAll('.admin-only');
+    adminElements.forEach(el => {
+      if (isAdmin) {
+        el.classList.remove('hidden');
+      } else {
+        el.classList.add('hidden');
+      }
+    });
+
+    if (libStatAdminStatus) {
+      if (isAdmin) {
+        libStatAdminStatus.textContent = 'Administrator';
+        libStatAdminStatus.className = 'lib-stat-number success';
+      } else {
+        libStatAdminStatus.textContent = 'Read Only';
+        libStatAdminStatus.className = 'lib-stat-number subtext';
+      }
+    }
+  }
+
+  async function refreshLibrary() {
+    await checkAdminStatus();
+
+    // 1. Fetch Stats
+    const statsRes = await apiFetch('/knowledge-base/stats');
+    if (statsRes.ok && statsRes.data) {
+      state.kbStats = statsRes.data;
+      if (libStatDocs) libStatDocs.textContent = String(statsRes.data.documents_count || 0);
+      if (libStatChunks) libStatChunks.textContent = String(statsRes.data.chunks_count || 0);
+    }
+
+    // 2. Fetch Document List
+    const docsRes = await apiFetch('/knowledge-base/documents');
+    if (docsRes.ok && docsRes.data) {
+      libraryDocs = docsRes.data.documents || [];
+      renderDocsTable(libraryDocs);
+    }
+  }
+
+  function renderDocsTable(docs) {
+    if (!libDocsTbody) return;
+    libDocsTbody.innerHTML = '';
+
+    if (!docs || docs.length === 0) {
+      libDocsTbody.innerHTML = `
+        <tr>
+          <td colspan="4" class="empty-table-cell">No documents found in knowledge base.</td>
+        </tr>
+      `;
+      return;
+    }
+
+    docs.forEach(doc => {
+      const tr = document.createElement('tr');
+
+      const sizeKb = doc.size_bytes ? (doc.size_bytes / 1024).toFixed(1) + ' KB' : '-';
+      let dateStr = '-';
+      if (doc.last_modified) {
+        const d = new Date(doc.last_modified * 1000);
+        dateStr = d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      }
+      const ext = (doc.filename || '').split('.').pop().toUpperCase();
+
+      tr.innerHTML = `
+        <td><strong class="font-mono">${escapeHtml(doc.filename)}</strong></td>
+        <td>${escapeHtml(sizeKb)}</td>
+        <td class="subtext">${escapeHtml(dateStr)}</td>
+        <td><span class="badge-neutral">${escapeHtml(ext)}</span></td>
+      `;
+      libDocsTbody.appendChild(tr);
+    });
+  }
+
+  async function performUpload(overwrite = false) {
+    if (!selectedUploadFile) return;
+
+    if (btnLibUploadConfirm) {
+      btnLibUploadConfirm.disabled = true;
+      btnLibUploadConfirm.textContent = 'Uploading...';
+    }
+
+    const formData = new FormData();
+    formData.append('file', selectedUploadFile);
+
+    const url = `/knowledge-base/upload${overwrite ? '?overwrite=true' : ''}`;
+    const headers = getAuthHeaders();
+
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: formData
+      });
+
+      if (btnLibUploadConfirm) {
+        btnLibUploadConfirm.disabled = false;
+        btnLibUploadConfirm.textContent = 'Upload & Rebuild';
+      }
+
+      if (res.status === 409) {
+        // File already exists conflict
+        if (libUploadStatus) {
+          libUploadStatus.innerHTML = `
+            <div class="modal-hint" style="color: var(--attention);">
+              File <code>${escapeHtml(selectedUploadFile.name)}</code> already exists in knowledge base.
+              <button type="button" class="btn-primary-sm" id="btn-force-overwrite" style="margin-left: 10px;">Overwrite</button>
+            </div>
+          `;
+          const btnForce = document.getElementById('btn-force-overwrite');
+          if (btnForce) {
+            btnForce.addEventListener('click', () => performUpload(true));
+          }
+        }
+        return;
+      }
+
+      if (res.status === 403) {
+        showToast('Access denied (403): Admin permissions required to upload.', 'toast-attention');
+        if (libUploadStatus) {
+          libUploadStatus.innerHTML = '<span style="color: var(--danger);">Upload forbidden: Admin key required.</span>';
+        }
+        return;
+      }
+
+      if (res.status === 429) {
+        const retryAfter = res.headers.get('Retry-After') || '60';
+        showToast(`Upload rate limit reached (429). Retry after ${retryAfter}s.`, 'toast-attention');
+        return;
+      }
+
+      if (!res.ok) {
+        const errText = await res.text();
+        showToast(`Upload failed (${res.status})`, 'toast-error');
+        if (libUploadStatus) {
+          libUploadStatus.innerHTML = `<span style="color: var(--danger);">${escapeHtml(errText.slice(0, 80))}</span>`;
+        }
+        return;
+      }
+
+      showToast(`Document "${selectedUploadFile.name}" uploaded and indexed successfully.`, 'toast-success');
+      resetUploadZone();
+      await refreshLibrary();
+    } catch (err) {
+      if (btnLibUploadConfirm) {
+        btnLibUploadConfirm.disabled = false;
+        btnLibUploadConfirm.textContent = 'Upload & Rebuild';
+      }
+      showToast('Upload network error: ' + err.message, 'toast-error');
+    }
+  }
+
+  async function triggerIndexRebuild() {
+    if (btnLibRebuild) {
+      btnLibRebuild.disabled = true;
+      btnLibRebuild.innerHTML = '<span>Rebuilding...</span>';
+    }
+
+    const res = await apiFetch('/knowledge-base/rebuild', {
+      method: 'POST'
+    });
+
+    if (btnLibRebuild) {
+      btnLibRebuild.disabled = false;
+      btnLibRebuild.innerHTML = `
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="icon-refresh" aria-hidden="true">
+          <path d="M14 8A6 6 0 1 1 8 2c2.5 0 4.5 1.5 5.5 3.5"/>
+          <path d="M14 2v3.5H10.5"/>
+        </svg>
+        <span>Rebuild Index</span>
+      `;
+    }
+
+    if (res.ok) {
+      showToast('Knowledge base index rebuilt successfully.', 'toast-success');
+      await refreshLibrary();
+    } else {
+      if (res.status === 403) {
+        showToast('Access denied (403): Admin key required to rebuild vector index.', 'toast-attention');
+      } else {
+        showToast(`Rebuild failed: ${res.detail || 'Error'}`, 'toast-error');
+      }
+    }
+  }
+
   // Export Atlas UI and Assistant interfaces for other modules
   window.AtlasUI = {
     state,
@@ -1280,6 +1569,12 @@ document.addEventListener('DOMContentLoaded', () => {
       selectedWorkflowId = taskId;
       renderApprovalsList();
     }
+  };
+
+  window.AtlasLibrary = {
+    refresh: refreshLibrary,
+    checkAdmin: checkAdminStatus,
+    rebuild: triggerIndexRebuild
   };
 
   // --- Run Initialization once all elements and controllers are declared ---
