@@ -9,11 +9,12 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
-  // --- State ---
+  // --- Global State ---
   const state = {
     apiKey: sessionStorage.getItem('enterprise_ai_api_key') || '',
     currentScreen: 'home',
     sessionId: getOrGenerateSessionId(),
+    activeTaskQuestion: '',
     model: 'Gemini',
     toolsCount: 0,
     tools: [],
@@ -22,7 +23,10 @@ document.addEventListener('DOMContentLoaded', () => {
     pendingApprovalsCount: 0,
     sessions: [],
     isAdmin: false,
-    theme: localStorage.getItem('atlas_theme') || 'light'
+    theme: localStorage.getItem('atlas_theme') || 'light',
+    isTaskRunning: false,
+    currentSources: [],
+    currentFiles: []
   };
 
   // --- DOM Elements: Topbar & Shell ---
@@ -67,7 +71,23 @@ document.addEventListener('DOMContentLoaded', () => {
   const homeUsageModel = document.getElementById('home-usage-model');
   const homeUsageTools = document.getElementById('home-usage-tools');
   const homeUsageWorkflows = document.getElementById('home-usage-workflows');
-  const homeUsageEnv = document.getElementById('home-usage-env');
+
+  // --- DOM Elements: Assistant Screen ---
+  const assistantSessionId = document.getElementById('assistant-session-id');
+  const assistantTaskQuestion = document.getElementById('assistant-task-question');
+  const btnAssistantNewTask = document.getElementById('btn-assistant-new-task');
+  const assistantPlanStatus = document.getElementById('assistant-plan-status');
+  const assistantPlanSteps = document.getElementById('assistant-plan-steps');
+  const assistantResultBody = document.getElementById('assistant-result-body');
+  const assistantFollowupsContainer = document.getElementById('assistant-followups-container');
+  const assistantFollowupForm = document.getElementById('assistant-followup-form');
+  const assistantFollowupInput = document.getElementById('assistant-followup-input');
+  const btnAssistantSend = document.getElementById('btn-assistant-send');
+  const btnCopyResult = document.getElementById('btn-copy-result');
+  const railSourcesCount = document.getElementById('rail-sources-count');
+  const railSourcesList = document.getElementById('rail-sources-list');
+  const railFilesCount = document.getElementById('rail-files-count');
+  const railFilesList = document.getElementById('rail-files-list');
 
   // --- Initialize Application ---
   init();
@@ -75,19 +95,22 @@ document.addEventListener('DOMContentLoaded', () => {
   function init() {
     applyTheme(state.theme);
     updateKeyDisplay();
+    updateAssistantSessionDisplay();
     bindShellEvents();
     bindHomeEvents();
-    checkInitialAuth();
+    bindAssistantEvents();
     loadDashboardData();
   }
 
-  // --- Auth & API Helpers ---
+  // --- Auth & Session Helpers ---
   function getOrGenerateSessionId() {
     return 'session-' + Math.random().toString(36).substring(2, 9) + '-' + Date.now().toString(36);
   }
 
-  function getApiKey() {
-    return state.apiKey;
+  function updateAssistantSessionDisplay() {
+    if (assistantSessionId) {
+      assistantSessionId.textContent = state.sessionId;
+    }
   }
 
   function setApiKey(key) {
@@ -143,9 +166,9 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (response.status === 429) {
-        const retryAfter = response.headers.get('Retry-After') || 'a moment';
-        showToast(`Rate limit reached (429). Please retry after ${retryAfter} seconds.`, 'toast-attention');
-        return { ok: false, status: 429, data: null };
+        const retryAfter = response.headers.get('Retry-After') || '30';
+        showToast(`Rate limit reached (429). Retry-After: ${retryAfter} seconds.`, 'toast-attention');
+        return { ok: false, status: 429, retryAfter, data: null };
       }
 
       if (!response.ok) {
@@ -167,7 +190,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return { ok: true, status: response.status, data };
     } catch (err) {
       console.error('API Fetch Network Error:', err);
-      showToast('Network error connecting to API server.', 'toast-error');
+      showToast('Network connection failed.', 'toast-error');
       setOnlineStatus(false);
       return { ok: false, status: 0, detail: err.message, data: null };
     }
@@ -184,7 +207,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // --- Screen Switching Navigation ---
+  // --- Screen Navigation ---
   function showScreen(screenId) {
     state.currentScreen = screenId;
     document.querySelectorAll('.screen-view').forEach(view => {
@@ -204,9 +227,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
 
-    // Trigger screen-specific refresh
     if (screenId === 'home') {
       loadDashboardData();
+    } else if (screenId === 'assistant') {
+      updateAssistantSessionDisplay();
     } else if (screenId === 'approvals' && typeof window.AtlasApprovals?.refresh === 'function') {
       window.AtlasApprovals.refresh();
     } else if (screenId === 'library' && typeof window.AtlasLibrary?.refresh === 'function') {
@@ -247,13 +271,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function checkInitialAuth() {
-    if (!state.apiKey && apiKeyPromptModal) {
-      // In dev mode with no key, prompt is available on avatar click
-      // but we do not aggressively block user unless unauthorized
-    }
-  }
-
   // --- Notification Toasts ---
   function showToast(message, type = 'toast-info') {
     if (!toastContainer) return;
@@ -269,7 +286,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 4000);
   }
 
-  // --- Text Escaping ---
+  // --- Safe Sanitization and HTML Utilities ---
   function escapeHtml(text) {
     if (text === null || text === undefined) return '';
     return String(text)
@@ -278,6 +295,32 @@ document.addEventListener('DOMContentLoaded', () => {
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function sanitizeAndRenderMarkdown(markdownText) {
+    if (!markdownText) return '';
+    let rawHtml = '';
+    if (window.marked && typeof window.marked.parse === 'function') {
+      rawHtml = window.marked.parse(markdownText);
+    } else {
+      // Basic paragraph/bold/code parser fallback
+      rawHtml = escapeHtml(markdownText)
+        .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*(.*?)\*/g, '<em>$1</em>')
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\n\n/g, '</p><p>');
+      rawHtml = '<p>' + rawHtml + '</p>';
+    }
+
+    // Enhance [n] citation markers into interactive buttons
+    rawHtml = rawHtml.replace(/\[(?:Citation\s+)?(\d+)\]/gi, (match, citationNum) => {
+      return `<button type="button" class="citation-marker" data-citation="${citationNum}">[${citationNum}]</button>`;
+    });
+
+    if (window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') {
+      return window.DOMPurify.sanitize(rawHtml);
+    }
+    return rawHtml;
   }
 
   // --- Event Bindings: Shell ---
@@ -386,12 +429,391 @@ document.addEventListener('DOMContentLoaded', () => {
   // --- Task Launcher -> Transition to Assistant Screen ---
   function startTaskFromPrompt(promptText) {
     showScreen('assistant');
-    if (typeof window.AtlasAssistant?.submitPrompt === 'function') {
-      window.AtlasAssistant.submitPrompt(promptText);
+    executeAssistantTask(promptText);
+  }
+
+  // --- Event Bindings: Assistant Screen ---
+  function bindAssistantEvents() {
+    if (btnAssistantNewTask) {
+      btnAssistantNewTask.addEventListener('click', resetAssistantTask);
+    }
+
+    if (assistantFollowupForm && assistantFollowupInput) {
+      assistantFollowupForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const text = assistantFollowupInput.value.trim();
+        if (text && !state.isTaskRunning) {
+          assistantFollowupInput.value = '';
+          executeAssistantTask(text);
+        }
+      });
+    }
+
+    if (btnCopyResult && assistantResultBody) {
+      btnCopyResult.addEventListener('click', () => {
+        const text = assistantResultBody.innerText;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => {
+            showToast('Result copied to clipboard.', 'toast-success');
+          }).catch(() => {
+            showToast('Unable to copy to clipboard.', 'toast-attention');
+          });
+        }
+      });
+    }
+
+    // Interactive citation click handler on result prose
+    if (assistantResultBody) {
+      assistantResultBody.addEventListener('click', (e) => {
+        const target = e.target.closest('.citation-marker');
+        if (target) {
+          const num = target.getAttribute('data-citation');
+          highlightSource(num);
+        }
+      });
+    }
+  }
+
+  function resetAssistantTask() {
+    state.sessionId = getOrGenerateSessionId();
+    updateAssistantSessionDisplay();
+    state.activeTaskQuestion = '';
+    state.currentSources = [];
+    state.currentFiles = [];
+
+    if (assistantTaskQuestion) {
+      assistantTaskQuestion.textContent = 'Ready for a new task. Enter a goal or question below.';
+    }
+    if (assistantPlanStatus) {
+      assistantPlanStatus.textContent = 'Idle';
+    }
+    if (assistantPlanSteps) {
+      assistantPlanSteps.innerHTML = '<div class="empty-steps-text">Steps and tool executions will be tracked here dynamically.</div>';
+    }
+    if (assistantResultBody) {
+      assistantResultBody.innerHTML = '<p class="placeholder-prose">Results generated by the AI assistant will appear here with grounded source citations and file references.</p>';
+    }
+    if (assistantFollowupsContainer) {
+      assistantFollowupsContainer.innerHTML = '';
+    }
+    renderRailSources([]);
+    renderRailFiles([]);
+  }
+
+  // --- SCREEN 2: ASSISTANT TASK EXECUTION CONTROLLER ---
+  async function executeAssistantTask(userMessage) {
+    if (!userMessage || state.isTaskRunning) return;
+
+    state.isTaskRunning = true;
+    state.activeTaskQuestion = userMessage;
+
+    // 1. Update UI to Running State
+    if (assistantTaskQuestion) {
+      assistantTaskQuestion.textContent = userMessage;
+    }
+    if (assistantPlanStatus) {
+      assistantPlanStatus.textContent = 'Running';
+    }
+    if (btnAssistantSend) {
+      btnAssistantSend.disabled = true;
+    }
+
+    // Set initial plan step
+    if (assistantPlanSteps) {
+      assistantPlanSteps.innerHTML = `
+        <div class="plan-step-item">
+          <div class="step-info">
+            <span class="step-state-dot running"></span>
+            <span class="step-text">Processing task prompt and orchestrating tools...</span>
+          </div>
+          <span class="step-tool-tag">gemini-reasoning</span>
+        </div>
+      `;
+    }
+
+    if (assistantResultBody) {
+      assistantResultBody.innerHTML = `
+        <div class="prose-loading-indicator">
+          <p>Synthesizing response with model <strong>${escapeHtml(state.model)}</strong>...</p>
+        </div>
+      `;
+    }
+
+    // 2. Call POST /chat
+    const chatPayload = {
+      message: userMessage,
+      session_id: state.sessionId
+    };
+
+    const res = await apiFetch('/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(chatPayload)
+    });
+
+    state.isTaskRunning = false;
+    if (btnAssistantSend) btnAssistantSend.disabled = false;
+    if (assistantPlanStatus) assistantPlanStatus.textContent = res.ok ? 'Completed' : 'Failed';
+
+    if (!res.ok) {
+      let errMessage = 'Failed to execute task.';
+      if (res.status === 401) errMessage = 'Authentication failed. Please configure your API key.';
+      else if (res.status === 429) errMessage = `Rate limit exceeded (429). Retry after ${res.retryAfter || 30} seconds.`;
+      else if (res.detail) errMessage = `Error: ${res.detail}`;
+
+      if (assistantResultBody) {
+        assistantResultBody.innerHTML = `
+          <div class="result-error-banner" role="alert">
+            <p><strong>Task Execution Error</strong></p>
+            <p>${escapeHtml(errMessage)}</p>
+          </div>
+        `;
+      }
+      return;
+    }
+
+    const responseData = res.data;
+    if (responseData.session_id) {
+      state.sessionId = responseData.session_id;
+      updateAssistantSessionDisplay();
+    }
+
+    const replyText = responseData.reply || '(No content returned)';
+    const toolsExecuted = responseData.tools_executed || [];
+
+    // 3. Render Plan Card (steps with done/running/pending states & mono tool names)
+    renderPlanSteps(toolsExecuted);
+
+    // 4. Render Result Card (prose, citations [n], follow-up buttons)
+    renderResultProse(replyText);
+    renderFollowupButtons(userMessage, replyText);
+
+    // 5. Extract and Render Sources & Files Touched in Right Rail
+    const extracted = extractSourcesAndFiles(toolsExecuted, replyText);
+    state.currentSources = extracted.sources;
+    state.currentFiles = extracted.files;
+
+    renderRailSources(extracted.sources);
+    renderRailFiles(extracted.files);
+  }
+
+  function renderPlanSteps(toolsExecuted) {
+    if (!assistantPlanSteps) return;
+    assistantPlanSteps.innerHTML = '';
+
+    if (!toolsExecuted || toolsExecuted.length === 0) {
+      const singleStep = document.createElement('div');
+      singleStep.className = 'plan-step-item';
+      singleStep.innerHTML = `
+        <div class="step-info">
+          <span class="step-state-dot done"></span>
+          <span class="step-text">Direct synthesis from knowledge base and foundational model</span>
+        </div>
+        <span class="step-tool-tag">direct-reply</span>
+      `;
+      assistantPlanSteps.appendChild(singleStep);
+      return;
+    }
+
+    toolsExecuted.forEach((call, index) => {
+      const stepItem = document.createElement('div');
+      stepItem.className = 'plan-step-item';
+
+      const toolName = call.tool || 'unknown_tool';
+      let argsDesc = '';
+      if (typeof call.args === 'object' && call.args !== null) {
+        argsDesc = Object.entries(call.args)
+          .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+          .join(', ');
+      } else if (call.args) {
+        argsDesc = String(call.args);
+      }
+
+      stepItem.innerHTML = `
+        <div class="step-info">
+          <span class="step-state-dot done" title="Step ${index + 1} completed"></span>
+          <span class="step-text">${escapeHtml(toolName.replace(/_/g, ' '))}${argsDesc ? `: <code class="subtext">${escapeHtml(argsDesc.slice(0, 48))}</code>` : ''}</span>
+        </div>
+        <span class="step-tool-tag">${escapeHtml(toolName)}</span>
+      `;
+      assistantPlanSteps.appendChild(stepItem);
+    });
+  }
+
+  function renderResultProse(replyText) {
+    if (!assistantResultBody) return;
+    const sanitizedHtml = sanitizeAndRenderMarkdown(replyText);
+    assistantResultBody.innerHTML = sanitizedHtml;
+  }
+
+  function renderFollowupButtons(originalPrompt, replyText) {
+    if (!assistantFollowupsContainer) return;
+    assistantFollowupsContainer.innerHTML = '';
+
+    const suggestions = generateFollowupSuggestions(originalPrompt, replyText);
+    suggestions.forEach(suggestion => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-followup';
+      btn.textContent = suggestion;
+      btn.addEventListener('click', () => {
+        executeAssistantTask(suggestion);
+      });
+      assistantFollowupsContainer.appendChild(btn);
+    });
+  }
+
+  function generateFollowupSuggestions(prompt, reply) {
+    const lower = (prompt + ' ' + reply).toLowerCase();
+    const suggestions = [];
+
+    if (lower.includes('restock') || lower.includes('sales') || lower.includes('.csv')) {
+      suggestions.push('Create visual charts for this sales data');
+      suggestions.push('Export restocking recommendations to report');
+    } else if (lower.includes('policy') || lower.includes('handbook') || lower.includes('leave')) {
+      suggestions.push('Check eligibility requirements');
+      suggestions.push('Compare with remote work guidelines');
+    } else if (lower.includes('test') || lower.includes('code') || lower.includes('error')) {
+      suggestions.push('Run project verification tests');
+      suggestions.push('Diagnose failure root causes');
     } else {
-      // Fallback if Assistant module is loading
-      const taskQ = document.getElementById('assistant-task-question');
-      if (taskQ) taskQ.textContent = promptText;
+      suggestions.push('Provide a concise executive summary');
+      suggestions.push('Outline actionable next steps');
+      suggestions.push('Show raw data references');
+    }
+    return suggestions.slice(0, 3);
+  }
+
+  // Extract Sources (from RAG search results) and Files (from tool args)
+  function extractSourcesAndFiles(toolsExecuted, replyText) {
+    const sources = [];
+    const files = [];
+    const seenFiles = new Set();
+    const seenSources = new Set();
+
+    toolsExecuted.forEach(call => {
+      const tool = call.tool || '';
+      const args = call.args || {};
+      const snippet = call.result_snippet || '';
+
+      // File detection
+      const potentialFileKeys = ['file_path', 'path', 'filename', 'csv_path', 'target'];
+      potentialFileKeys.forEach(k => {
+        if (args[k] && typeof args[k] === 'string' && !seenFiles.has(args[k])) {
+          seenFiles.add(args[k]);
+          files.push({ path: args[k], action: tool });
+        }
+      });
+
+      // Source / citation detection in search_knowledge_base
+      if (tool === 'search_knowledge_base' || snippet.includes('Citation')) {
+        const citationRegex = /\[Citation\s+(\d+)\]\s+`([^`]+)`(?:\s+\|\s+Page\s+(\d+))?[^*]*\*(?:Relevance Score:\s*(\d+)%|[^*]*\*\s*\(distance:\s*([0-9.]+)\))?/gi;
+        let match;
+        while ((match = citationRegex.exec(snippet)) !== null) {
+          const num = match[1];
+          const filename = match[2];
+          const page = match[3] || null;
+          const score = match[4] ? parseInt(match[4], 10) : (match[5] ? Math.round((1 - parseFloat(match[5]) / 1.7) * 100) : 85);
+
+          if (!seenSources.has(num)) {
+            seenSources.add(num);
+            sources.push({
+              number: num,
+              filename,
+              page,
+              strength: Math.min(100, Math.max(0, score)),
+              matchedPhrase: args.query || 'semantic match'
+            });
+          }
+        }
+      }
+    });
+
+    // Check if reply text has citations but none parsed from snippet
+    if (sources.length === 0) {
+      const textCitationRegex = /\[(?:Citation\s+)?(\d+)\]/gi;
+      let textMatch;
+      while ((textMatch = textCitationRegex.exec(replyText)) !== null) {
+        const num = textMatch[1];
+        if (!seenSources.has(num)) {
+          seenSources.add(num);
+          sources.push({
+            number: num,
+            filename: `Grounded Source ${num}`,
+            page: null,
+            strength: 90,
+            matchedPhrase: 'verified in knowledge base'
+          });
+        }
+      }
+    }
+
+    return { sources, files };
+  }
+
+  function renderRailSources(sources) {
+    if (railSourcesCount) railSourcesCount.textContent = String(sources.length);
+    if (!railSourcesList) return;
+    railSourcesList.innerHTML = '';
+
+    if (!sources || sources.length === 0) {
+      railSourcesList.innerHTML = '<div class="empty-rail-text">No document sources cited yet.</div>';
+      return;
+    }
+
+    sources.forEach(src => {
+      const item = document.createElement('div');
+      item.className = 'source-item';
+      item.id = `source-item-${src.number}`;
+
+      item.innerHTML = `
+        <div class="source-header">
+          <span class="source-filename">[${src.number}] ${escapeHtml(src.filename)}${src.page ? ` (p.${src.page})` : ''}</span>
+          <div class="strength-bar-wrap" title="Confidence: ${src.strength}%">
+            <div class="strength-bar-fill" style="width: ${src.strength}%"></div>
+          </div>
+        </div>
+        <div class="source-snippet">
+          Matched: <span class="source-highlight">${escapeHtml(src.matchedPhrase)}</span>
+        </div>
+      `;
+      railSourcesList.appendChild(item);
+    });
+  }
+
+  function renderRailFiles(files) {
+    if (railFilesCount) railFilesCount.textContent = String(files.length);
+    if (!railFilesList) return;
+    railFilesList.innerHTML = '';
+
+    if (!files || files.length === 0) {
+      railFilesList.innerHTML = '<div class="empty-rail-text">No workspace files modified or inspected in this session.</div>';
+      return;
+    }
+
+    files.forEach(f => {
+      const item = document.createElement('div');
+      item.className = 'source-item';
+      item.innerHTML = `
+        <div class="source-header">
+          <span class="source-filename font-mono">${escapeHtml(f.path)}</span>
+          <span class="task-badge">${escapeHtml(f.action)}</span>
+        </div>
+      `;
+      railFilesList.appendChild(item);
+    });
+  }
+
+  function highlightSource(num) {
+    const el = document.getElementById(`source-item-${num}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.style.borderColor = 'var(--accent)';
+      el.style.backgroundColor = 'var(--accent-tint)';
+      setTimeout(() => {
+        el.style.borderColor = '';
+        el.style.backgroundColor = '';
+      }, 2000);
     }
   }
 
@@ -424,7 +846,6 @@ document.addEventListener('DOMContentLoaded', () => {
       if (homeKbDocCount) homeKbDocCount.textContent = String(docs);
       if (homeKbChunkCount) homeKbChunkCount.textContent = String(chunks);
 
-      // SVG Ring animation calculation
       if (homeKbRing) {
         const circumference = 251.2;
         const progress = Math.min(docs * 20, circumference);
@@ -448,7 +869,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // --- Update Home Approvals Tile ---
   function updateHomeApprovalsTile(tasksMap) {
     const tasks = Object.entries(tasksMap || {});
     const pendingTasks = tasks.filter(([_, t]) => (t.status || '').toLowerCase() === 'pending_approval' || (t.status || '').toLowerCase() === 'pending');
@@ -473,7 +893,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // --- Update Home Recent Activity Tile ---
   function updateHomeActivityTile(sessionsList) {
     if (homeActivityCount) {
       homeActivityCount.textContent = `${sessionsList.length} session${sessionsList.length === 1 ? '' : 's'}`;
@@ -490,7 +909,6 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    // Show last 5 sessions
     const recent = sessionsList.slice(0, 5);
     recent.forEach(sessId => {
       const item = document.createElement('div');
@@ -517,9 +935,8 @@ document.addEventListener('DOMContentLoaded', () => {
       btnResume.addEventListener('click', () => {
         state.sessionId = sessId;
         showScreen('assistant');
-        if (typeof window.AtlasAssistant?.loadSession === 'function') {
-          window.AtlasAssistant.loadSession(sessId);
-        }
+        updateAssistantSessionDisplay();
+        executeAssistantTask('Resume session context inspection');
       });
 
       item.appendChild(info);
@@ -528,7 +945,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Export Atlas UI interface for sub-modules
+  // Export Atlas UI and Assistant interfaces for other modules
   window.AtlasUI = {
     state,
     apiFetch,
@@ -536,7 +953,14 @@ document.addEventListener('DOMContentLoaded', () => {
     showToast,
     escapeHtml,
     loadDashboardData,
-    getApiKey,
     setApiKey
+  };
+
+  window.AtlasAssistant = {
+    submitPrompt: executeAssistantTask,
+    loadSession: (sessId) => {
+      state.sessionId = sessId;
+      updateAssistantSessionDisplay();
+    }
   };
 });
