@@ -89,9 +89,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const railFilesCount = document.getElementById('rail-files-count');
   const railFilesList = document.getElementById('rail-files-list');
 
-  // --- Initialize Application ---
-  init();
-
+  // --- Initialize Application Function Definition ---
   function init() {
     applyTheme(state.theme);
     updateKeyDisplay();
@@ -99,6 +97,7 @@ document.addEventListener('DOMContentLoaded', () => {
     bindShellEvents();
     bindHomeEvents();
     bindAssistantEvents();
+    bindApprovalsEvents();
     loadDashboardData();
   }
 
@@ -945,6 +944,317 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // =============================================================================
+  // SCREEN 3: APPROVALS & WORKFLOW CONTROLLER
+  // =============================================================================
+  let currentApprovalsFilter = 'all';
+  let selectedWorkflowId = null;
+
+  const filterPills = document.querySelectorAll('.filter-pill');
+  const countAllEl = document.getElementById('count-all');
+  const countPendingEl = document.getElementById('count-pending');
+  const countApprovedEl = document.getElementById('count-approved');
+  const countRejectedEl = document.getElementById('count-rejected');
+  const btnRefreshApprovals = document.getElementById('btn-refresh-approvals');
+  const approvalsItemsList = document.getElementById('approvals-items-list');
+  const approvalsDetailEmpty = document.getElementById('approvals-detail-empty');
+  const approvalsDetailCard = document.getElementById('approvals-detail-card');
+  const detailTaskId = document.getElementById('detail-task-id');
+  const detailStatusTag = document.getElementById('detail-status-tag');
+  const detailTaskGoal = document.getElementById('detail-task-goal');
+  const detailTaskCreated = document.getElementById('detail-task-created');
+  const detailStepsTbody = document.getElementById('detail-steps-tbody');
+  const detailRationaleBox = document.getElementById('detail-rationale-box');
+  const detailAuditList = document.getElementById('detail-audit-list');
+  const btnDetailApprove = document.getElementById('btn-detail-approve');
+  const btnDetailRequestChanges = document.getElementById('btn-detail-request-changes');
+  const btnDetailReject = document.getElementById('btn-detail-reject');
+
+  function normalizeTasksData(data) {
+    if (!data) return [];
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data.tasks)) return data.tasks;
+    if (typeof data === 'object') {
+      return Object.entries(data)
+        .filter(([k]) => k !== 'total')
+        .map(([k, v]) => ({ task_id: v.task_id || k, ...v }));
+    }
+    return [];
+  }
+
+  function bindApprovalsEvents() {
+    filterPills.forEach(pill => {
+      pill.addEventListener('click', () => {
+        const filter = pill.getAttribute('data-filter') || 'all';
+        currentApprovalsFilter = filter;
+        filterPills.forEach(p => p.classList.remove('active'));
+        pill.classList.add('active');
+        renderApprovalsList();
+      });
+    });
+
+    if (btnRefreshApprovals) {
+      btnRefreshApprovals.addEventListener('click', () => {
+        refreshApprovals();
+        showToast('Workflows refreshed', 'toast-info');
+      });
+    }
+
+    if (btnDetailApprove) {
+      btnDetailApprove.addEventListener('click', async () => {
+        if (!selectedWorkflowId) return;
+        btnDetailApprove.disabled = true;
+        const res = await apiFetch(`/workflows/tasks/${encodeURIComponent(selectedWorkflowId)}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ approved: true })
+        });
+        btnDetailApprove.disabled = false;
+        if (res.ok) {
+          showToast(`Workflow ${selectedWorkflowId} approved`, 'toast-success');
+          await refreshApprovals();
+        } else {
+          showToast(`Approval failed: ${res.detail || 'Error'}`, 'toast-error');
+        }
+      });
+    }
+
+    if (btnDetailReject) {
+      btnDetailReject.addEventListener('click', async () => {
+        if (!selectedWorkflowId) return;
+        btnDetailReject.disabled = true;
+        const res = await apiFetch(`/workflows/tasks/${encodeURIComponent(selectedWorkflowId)}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ approved: false })
+        });
+        btnDetailReject.disabled = false;
+        if (res.ok) {
+          showToast(`Workflow ${selectedWorkflowId} rejected`, 'toast-attention');
+          await refreshApprovals();
+        } else {
+          showToast(`Rejection failed: ${res.detail || 'Error'}`, 'toast-error');
+        }
+      });
+    }
+
+    if (btnDetailRequestChanges) {
+      btnDetailRequestChanges.addEventListener('click', async () => {
+        if (!selectedWorkflowId) return;
+        btnDetailRequestChanges.disabled = true;
+        const res = await apiFetch(`/workflows/tasks/${encodeURIComponent(selectedWorkflowId)}/approval-request`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action_description: 'Human requested adjustments to steps and verification criteria' })
+        });
+        btnDetailRequestChanges.disabled = false;
+        if (res.ok) {
+          showToast(`Changes requested for ${selectedWorkflowId}`, 'toast-info');
+          await refreshApprovals();
+        } else {
+          showToast(`Request failed: ${res.detail || 'Error'}`, 'toast-error');
+        }
+      });
+    }
+  }
+
+  async function refreshApprovals() {
+    const res = await apiFetch('/workflows/tasks');
+    if (res.ok && res.data) {
+      const taskList = normalizeTasksData(res.data);
+      const tasksMap = {};
+      taskList.forEach(t => {
+        tasksMap[t.task_id] = t;
+      });
+      state.workflows = tasksMap;
+      updateApprovalsCounts();
+      renderApprovalsList();
+    }
+  }
+
+  function updateApprovalsCounts() {
+    const allTasks = Object.values(state.workflows || {});
+    let pendingCount = 0;
+    let approvedCount = 0;
+    let rejectedCount = 0;
+
+    allTasks.forEach(task => {
+      const s = (task.status || '').toLowerCase();
+      if (s === 'pending_approval' || s === 'awaiting_approval' || s === 'pending' || s === 'initialized') {
+        pendingCount++;
+      } else if (s === 'approved' || s === 'in_progress' || s === 'completed') {
+        approvedCount++;
+      } else if (s === 'rejected') {
+        rejectedCount++;
+      }
+    });
+
+    if (countAllEl) countAllEl.textContent = String(allTasks.length);
+    if (countPendingEl) countPendingEl.textContent = String(pendingCount);
+    if (countApprovedEl) countApprovedEl.textContent = String(approvedCount);
+    if (countRejectedEl) countRejectedEl.textContent = String(rejectedCount);
+
+    if (navApprovalsBadge) navApprovalsBadge.textContent = String(pendingCount);
+    if (homeApprovalBadge) homeApprovalBadge.textContent = String(pendingCount);
+  }
+
+  function renderApprovalsList() {
+    if (!approvalsItemsList) return;
+    approvalsItemsList.innerHTML = '';
+
+    const allTasks = Object.values(state.workflows || {});
+    const filtered = allTasks.filter(task => {
+      const s = (task.status || '').toLowerCase();
+      if (currentApprovalsFilter === 'pending') {
+        return s === 'pending_approval' || s === 'awaiting_approval' || s === 'pending' || s === 'initialized';
+      }
+      if (currentApprovalsFilter === 'approved') {
+        return s === 'approved' || s === 'in_progress' || s === 'completed';
+      }
+      if (currentApprovalsFilter === 'rejected') {
+        return s === 'rejected';
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      approvalsItemsList.innerHTML = `
+        <div class="empty-state-card">
+          <p>No workflows in "${escapeHtml(currentApprovalsFilter)}" state.</p>
+          <span class="subtext">Workflows with approval gates will appear here.</span>
+        </div>
+      `;
+      if (approvalsDetailEmpty) approvalsDetailEmpty.classList.remove('hidden');
+      if (approvalsDetailCard) approvalsDetailCard.classList.add('hidden');
+      return;
+    }
+
+    // Default select first item if none or invalid
+    if (!selectedWorkflowId || !state.workflows[selectedWorkflowId]) {
+      selectedWorkflowId = filtered[0].task_id;
+    }
+
+    filtered.forEach(task => {
+      const taskId = task.task_id;
+      const item = document.createElement('div');
+      item.className = 'approval-list-item' + (taskId === selectedWorkflowId ? ' active' : '');
+      item.setAttribute('role', 'button');
+      item.tabIndex = 0;
+
+      const s = (task.status || 'pending').toLowerCase();
+      let statusClass = 'attention';
+      let statusLabel = 'Pending';
+      if (s === 'approved' || s === 'in_progress' || s === 'completed') {
+        statusClass = 'success';
+        statusLabel = s.toUpperCase();
+      } else if (s === 'rejected') {
+        statusClass = '';
+        statusLabel = 'REJECTED';
+      }
+
+      item.innerHTML = `
+        <div class="approval-item-top">
+          <span class="approval-item-id">#${escapeHtml(taskId)}</span>
+          <span class="status-tag ${statusClass}">${escapeHtml(statusLabel)}</span>
+        </div>
+        <div class="approval-item-goal">${escapeHtml(task.goal || 'Workflow Plan')}</div>
+        <div class="approval-item-time">${escapeHtml(task.created_at || 'Just now')}</div>
+      `;
+
+      item.addEventListener('click', () => {
+        selectedWorkflowId = taskId;
+        renderApprovalsList();
+      });
+
+      approvalsItemsList.appendChild(item);
+    });
+
+    loadAndRenderApprovalDetail(selectedWorkflowId);
+  }
+
+  async function loadAndRenderApprovalDetail(taskId) {
+    if (!taskId) {
+      if (approvalsDetailEmpty) approvalsDetailEmpty.classList.remove('hidden');
+      if (approvalsDetailCard) approvalsDetailCard.classList.add('hidden');
+      return;
+    }
+
+    if (approvalsDetailEmpty) approvalsDetailEmpty.classList.add('hidden');
+    if (approvalsDetailCard) approvalsDetailCard.classList.remove('hidden');
+
+    // Fetch full workflow details
+    const res = await apiFetch(`/workflows/tasks/${encodeURIComponent(taskId)}`);
+    let task = state.workflows[taskId] || { task_id: taskId };
+    let wf = task;
+
+    if (res.ok && res.data) {
+      wf = res.data.workflow || res.data;
+      task = { ...task, ...wf };
+      state.workflows[taskId] = task;
+    }
+
+    if (detailTaskId) detailTaskId.textContent = '#' + taskId;
+    if (detailTaskGoal) detailTaskGoal.textContent = task.goal || 'Goal not specified';
+    if (detailTaskCreated) detailTaskCreated.textContent = 'Created: ' + (task.created_at || '-');
+
+    const s = (task.status || 'pending').toLowerCase();
+    let statusClass = 'attention';
+    if (s === 'approved' || s === 'in_progress' || s === 'completed') {
+      statusClass = 'success';
+    } else if (s === 'rejected') {
+      statusClass = '';
+    }
+    if (detailStatusTag) {
+      detailStatusTag.className = `status-tag ${statusClass}`;
+      detailStatusTag.textContent = (task.status || 'Pending').toUpperCase();
+    }
+
+    // Steps Table
+    if (detailStepsTbody) {
+      detailStepsTbody.innerHTML = '';
+      const steps = wf.steps || task.steps || [];
+      if (steps.length === 0) {
+        detailStepsTbody.innerHTML = '<tr><td colspan="4" class="empty-table-cell">No steps declared in plan.</td></tr>';
+      } else {
+        steps.forEach(st => {
+          const tr = document.createElement('tr');
+          const requiresAppr = st.requires_approval;
+          tr.innerHTML = `
+            <td class="font-mono">${escapeHtml(st.step_id || '-')}</td>
+            <td><strong>${escapeHtml(st.title || '')}</strong></td>
+            <td><span class="status-tag ${st.status === 'done' ? 'success' : 'attention'}">${escapeHtml(st.status || 'pending')}</span></td>
+            <td><span class="task-badge">${requiresAppr ? 'Requires Review' : 'Automated'}</span></td>
+          `;
+          detailStepsTbody.appendChild(tr);
+        });
+      }
+    }
+
+    // "Why" citations and rationale
+    if (detailRationaleBox) {
+      const rationaleText = task.goal
+        ? `This workflow modifies system resources or generates official deliverables for: <strong>${escapeHtml(task.goal)}</strong>. Human review guarantees enterprise compliance and verifies that output data adheres to safety boundaries before external execution.`
+        : 'Approval gate required per enterprise autonomous system policy.';
+      detailRationaleBox.innerHTML = `<p>${rationaleText}</p>`;
+    }
+
+    // Audit Trail
+    if (detailAuditList) {
+      detailAuditList.innerHTML = '';
+      const logs = wf.logs || task.logs || [];
+      if (logs.length === 0) {
+        detailAuditList.innerHTML = '<div class="subtext">No audit entries recorded yet.</div>';
+      } else {
+        logs.forEach(log => {
+          const entry = document.createElement('div');
+          entry.className = 'audit-log-entry';
+          entry.textContent = log;
+          detailAuditList.appendChild(entry);
+        });
+      }
+    }
+  }
+
   // Export Atlas UI and Assistant interfaces for other modules
   window.AtlasUI = {
     state,
@@ -963,4 +1273,15 @@ document.addEventListener('DOMContentLoaded', () => {
       updateAssistantSessionDisplay();
     }
   };
+
+  window.AtlasApprovals = {
+    refresh: refreshApprovals,
+    selectTask: (taskId) => {
+      selectedWorkflowId = taskId;
+      renderApprovalsList();
+    }
+  };
+
+  // --- Run Initialization once all elements and controllers are declared ---
+  init();
 });
