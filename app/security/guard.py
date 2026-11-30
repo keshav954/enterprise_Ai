@@ -3,6 +3,7 @@ Enterprise Security Guards: API Key Authentication & Rate Limiting.
 """
 import contextvars
 import hashlib
+import logging
 import secrets
 import time
 from collections import defaultdict
@@ -12,6 +13,8 @@ from fastapi import Header, HTTPException, Request
 
 from app.config.settings import settings
 from app.tools.workspace_tools import set_current_key_hash
+
+logger = logging.getLogger(__name__)
 
 current_admin_status: contextvars.ContextVar[bool] = contextvars.ContextVar("current_admin_status", default=False)
 
@@ -71,6 +74,14 @@ def verify_api_key(
         return dev_hash
 
     if not authorization or not authorization.startswith("Bearer "):
+        client_ip = request.client.host if request.client else "unknown"
+        logger.warning(
+            "Security event: Missing or malformed Authorization header from IP %s on %s %s",
+            client_ip,
+            request.method,
+            request.url.path,
+            extra={"request_id": getattr(request.state, "request_id", "-")},
+        )
         raise HTTPException(
             status_code=401,
             detail="Unauthorized: Missing or invalid Authorization header. Expected 'Bearer <key>'.",
@@ -81,6 +92,14 @@ def verify_api_key(
     matched = any(secrets.compare_digest(provided_key, vk) for vk in valid_keys)
 
     if not matched:
+        client_ip = request.client.host if request.client else "unknown"
+        logger.warning(
+            "Security event: Failed authentication attempt with invalid API key from IP %s on %s %s",
+            client_ip,
+            request.method,
+            request.url.path,
+            extra={"request_id": getattr(request.state, "request_id", "-")},
+        )
         raise HTTPException(
             status_code=401,
             detail="Unauthorized: Invalid API key.",
@@ -106,6 +125,15 @@ def verify_admin_key(
     """
     key_hash = verify_api_key(request, authorization)
     if not is_admin_request(request):
+        client_ip = request.client.host if request.client else "unknown"
+        logger.warning(
+            "Security event: Non-admin caller '%s...' denied admin access from IP %s on %s %s",
+            key_hash[:8],
+            client_ip,
+            request.method,
+            request.url.path,
+            extra={"request_id": getattr(request.state, "request_id", "-")},
+        )
         raise HTTPException(
             status_code=403,
             detail="Forbidden: Admin privileges required for this operation.",

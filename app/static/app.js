@@ -381,6 +381,25 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
 
+    // Privacy & Terms Modal Controls (Compliance Check 12.1)
+    const btnOpenPrivacy = document.getElementById('btn-open-privacy');
+    const btnOpenTerms = document.getElementById('btn-open-terms');
+    const privacyTermsModal = document.getElementById('privacy-terms-modal');
+    const btnClosePrivacyTerms = document.getElementById('btn-close-privacy-terms');
+    const btnDismissPrivacyTerms = document.getElementById('btn-dismiss-privacy-terms');
+
+    function openPrivacyModal() {
+      if (privacyTermsModal) privacyTermsModal.classList.remove('hidden');
+    }
+    function closePrivacyModal() {
+      if (privacyTermsModal) privacyTermsModal.classList.add('hidden');
+    }
+
+    if (btnOpenPrivacy) btnOpenPrivacy.addEventListener('click', openPrivacyModal);
+    if (btnOpenTerms) btnOpenTerms.addEventListener('click', openPrivacyModal);
+    if (btnClosePrivacyTerms) btnClosePrivacyTerms.addEventListener('click', closePrivacyModal);
+    if (btnDismissPrivacyTerms) btnDismissPrivacyTerms.addEventListener('click', closePrivacyModal);
+
     if (globalSearchInput) {
       globalSearchInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {

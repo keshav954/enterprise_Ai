@@ -58,3 +58,6 @@ knowledge_base/test_policy_doc.md
 workspace/*
 !workspace/.gitkeep
 !workspace/operations_tasks.csv
+
+# Security audit report
+AUDIT.md

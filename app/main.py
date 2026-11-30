@@ -145,10 +145,15 @@ async def lifespan(app: FastAPI):
     logger.info("Enterprise AI Employee API is shutting down.", extra={"request_id": "shutdown"})
 
 
+is_production = settings.env.lower() == "production"
+
 app = FastAPI(
     title="Enterprise AI Employee API",
     version="0.5.0",
     lifespan=lifespan,
+    docs_url=None if is_production else "/docs",
+    redoc_url=None if is_production else "/redoc",
+    openapi_url=None if is_production else "/openapi.json",
 )
 
 
