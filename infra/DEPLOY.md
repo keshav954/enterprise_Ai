@@ -79,7 +79,7 @@ Ensure the following variables are configured in `.env`:
 ENV=production
 APP_API_KEY=your_generated_secret_key_here
 GEMINI_API_KEY=your_google_ai_studio_api_key_here
-GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_MODEL=gemini-3.8-flash
 GEMINI_FAKE=0
 ALLOWED_ORIGINS=https://your-domain.com
 RATE_LIMIT_PER_MIN=30
@@ -114,7 +114,7 @@ curl -i http://localhost:8000/health
 
 Expected response:
 ```json
-{"status":"healthy","version":"0.5.0","model":"gemini-3.5-flash-lite","gemini_configured":true,"gemini_fake":false}
+{"status":"healthy","version":"0.5.0","model":"gemini-3.8-flash","gemini_configured":true,"gemini_fake":false}
 ```
 
 ---

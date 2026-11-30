@@ -10,6 +10,7 @@ Architecture & Concurrency:
 - Gemini client is lazy-loaded on demand (app starts fast without crashing when unconfigured).
 - Supports `GEMINI_FAKE=1` test double for offline testing (strictly refused in production).
 """
+import logging
 import os
 import threading
 import uuid
@@ -25,6 +26,8 @@ from app.memory import memory_service
 from app.prompts.system_prompt import SYSTEM_PROMPT
 from app.tools.company_tools import TOOLS
 from app.tools.workspace_tools import set_current_key_hash
+
+logger = logging.getLogger(__name__)
 
 # Load environment variables
 load_dotenv()
@@ -136,6 +139,17 @@ def send_message(
             detail="Gemini API is not configured. Please set GEMINI_API_KEY in the server environment.",
         )
 
+    chat_history = []
+    if past_history:
+        for item in past_history:
+            role = "user" if item["role"] == "user" else "model"
+            chat_history.append(
+                types.Content(
+                    role=role,
+                    parts=[types.Part.from_text(text=item["text"])]
+                )
+            )
+
     with _sessions_lock:
         if session_id not in sessions:
             if len(sessions) >= MAX_SESSIONS:
@@ -143,17 +157,6 @@ def send_message(
                 del sessions[oldest]
                 if oldest in session_owners:
                     del session_owners[oldest]
-
-            chat_history = []
-            if past_history:
-                for item in past_history:
-                    role = "user" if item["role"] == "user" else "model"
-                    chat_history.append(
-                        types.Content(
-                            role=role,
-                            parts=[types.Part.from_text(text=item["text"])]
-                        )
-                    )
 
             sessions[session_id] = client.chats.create(
                 model=MODEL_NAME,
@@ -177,7 +180,36 @@ def send_message(
         response = chat.send_message(message)
     except Exception as e:
         error_msg = str(e)
-        if "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
+        if ("503" in error_msg or "UNAVAILABLE" in error_msg or "high demand" in error_msg) and not is_fake_mode() and MODEL_NAME != "gemini-3.5-flash-lite":
+            logger.warning(f"Model {MODEL_NAME} unavailable due to Google high demand (503). Falling back to gemini-3.5-flash-lite.")
+            try:
+                fallback_chat = client.chats.create(
+                    model="gemini-3.5-flash-lite",
+                    history=chat_history if chat_history else None,
+                    config=types.GenerateContentConfig(
+                        system_instruction=SYSTEM_PROMPT,
+                        tools=TOOLS,
+                    ),
+                )
+                response = fallback_chat.send_message(message)
+                with _sessions_lock:
+                    sessions[session_id] = fallback_chat
+                chat = fallback_chat
+            except Exception as fb_err:
+                logger.error(f"Fallback model also failed: {fb_err}")
+                friendly_err = (
+                    f"⚠️ **Google Gemini Service Unavailable for `{MODEL_NAME}` (503)**\n\n"
+                    "This model is currently experiencing temporary high demand spikes on Google's servers.\n\n"
+                    "**How to resolve:**\n"
+                    "- Please try your request again in a few moments, or\n"
+                    "- Set `GEMINI_MODEL=gemini-3.5-flash-lite` in your `.env` for immediate low-latency responses."
+                )
+                return {
+                    "session_id": session_id,
+                    "reply": friendly_err,
+                    "tools_executed": [],
+                }
+        elif "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
             friendly_err = (
                 f"⚠️ **Gemini API Quota Exceeded for `{MODEL_NAME}`**\n\n"
                 "Your Google Gemini API free-tier quota has been exhausted for this model.\n\n"
@@ -191,7 +223,8 @@ def send_message(
                 "reply": friendly_err,
                 "tools_executed": [],
             }
-        raise
+        else:
+            raise
 
     tools_executed = []
     loop_count = 0
@@ -235,6 +268,16 @@ def send_message(
                     friendly_err = (
                         "⚠️ **Gemini API Quota Exceeded during tool execution**\n\n"
                         "Rate limit reached on model `" + MODEL_NAME + "`. Please update your API key in `.env`."
+                    )
+                    return {
+                        "session_id": session_id,
+                        "reply": friendly_err,
+                        "tools_executed": tools_executed,
+                    }
+                if "503" in error_msg or "UNAVAILABLE" in error_msg or "high demand" in error_msg:
+                    friendly_err = (
+                        "⚠️ **Google Gemini Service Unavailable during tool execution (503)**\n\n"
+                        "Model `" + MODEL_NAME + "` experienced high demand spikes on Google's servers. Please try again in a few moments."
                     )
                     return {
                         "session_id": session_id,
