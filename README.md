@@ -8,6 +8,8 @@
 
 A production-ready, multidomain agentic AI platform that serves as a general-purpose **AI Employee**. Equipped with **RAG semantic intelligence**, **persistent SQLite memory**, **deterministic data analytics**, and a **human-in-the-loop workflow engine**, it executes knowledge work reliably across business, education, HR, and software engineering domains.
 
+👉 **[Customer User Guide](USER_GUIDE.md)** • **[Production Deployment](infra/DEPLOY.md)** • **[Security Audit](AUDIT.md)**
+
 ---
 
 ## 🌟 Core Architecture & Capabilities

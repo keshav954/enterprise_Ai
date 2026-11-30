@@ -14,6 +14,17 @@
   <!-- DOMPurify for XSS Protection (with SRI integrity check) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.9/purify.min.js" integrity="sha384-3HPB1XT51W3gGRxAmZ+qbZwRpRlFQL632y8x+adAqCr4Wp3TaWwCLSTAJJKbyWEK" crossorigin="anonymous"></script>
   
+  <!-- Critical Inline Styles to prevent SVG expansion / FOUC -->
+  <style>
+    svg { max-width: 100%; }
+    .atlas-logo { width: 28px !important; height: 28px !important; max-width: 28px !important; max-height: 28px !important; flex-shrink: 0; }
+    .stat-ring-svg { width: 110px !important; height: 110px !important; max-width: 110px !important; max-height: 110px !important; }
+    .icon-search { width: 20px !important; height: 20px !important; max-width: 20px !important; }
+    .icon-theme { width: 24px !important; height: 24px !important; max-width: 24px !important; }
+    .icon-upload { width: 24px !important; height: 24px !important; max-width: 24px !important; }
+    .btn-arrow, .icon-plan, .icon-refresh { width: 16px !important; height: 16px !important; max-width: 16px !important; }
+  </style>
+
   <!-- Atlas Stylesheet (with relative fallback for file:// protocol) -->
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="style.css">
@@ -63,7 +74,7 @@
 
       <div class="topbar-center">
         <div class="global-search-box">
-          <svg class="icon-search" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <svg class="icon-search" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="9" cy="9" r="6" />
             <path d="M13.5 13.5L18 18" stroke-linecap="round" />
           </svg>
@@ -78,11 +89,11 @@
         </div>
 
         <button type="button" class="btn-icon" id="btn-theme-toggle" aria-label="Toggle light or dark theme" title="Toggle theme">
-          <svg class="icon-theme icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <svg class="icon-theme icon-sun" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="12" cy="12" r="4"/>
             <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>
           </svg>
-          <svg class="icon-theme icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <svg class="icon-theme icon-moon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
           </svg>
         </button>
@@ -124,7 +135,7 @@
                 </div>
                 <button type="button" class="btn-start" id="btn-home-start">
                   <span>Start</span>
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="btn-arrow" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="btn-arrow" aria-hidden="true">
                     <path d="M3 8h10M9 4l4 4-4 4" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
                 </button>
@@ -169,7 +180,7 @@
             
             <div class="knowledge-stats-body">
               <div class="stat-ring-container">
-                <svg class="stat-ring-svg" viewBox="0 0 100 100" aria-hidden="true">
+                <svg class="stat-ring-svg" width="110" height="110" viewBox="0 0 100 100" aria-hidden="true" style="width:110px; height:110px; max-width:110px; max-height:110px;">
                   <circle class="ring-bg" cx="50" cy="50" r="40" stroke-width="10"/>
                   <circle class="ring-progress" id="home-kb-ring" cx="50" cy="50" r="40" stroke-width="10" stroke-dasharray="251.2" stroke-dashoffset="60"/>
                 </svg>
@@ -253,7 +264,7 @@
             <div class="task-plan-card" id="assistant-plan-card">
               <div class="plan-card-header">
                 <div class="plan-title-group">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="icon-plan" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="icon-plan" aria-hidden="true">
                     <rect x="2" y="2" width="12" height="12" rx="3"/>
                     <path d="M5 8h6M5 5h6M5 11h4"/>
                   </svg>
@@ -287,7 +298,7 @@
               <form id="assistant-followup-form" class="followup-form">
                 <input type="text" id="assistant-followup-input" placeholder="Ask a follow-up question or instruct the assistant..." aria-label="Follow-up input" autocomplete="off" />
                 <button type="submit" class="btn-send" id="btn-assistant-send" aria-label="Send follow-up">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                     <path d="M2 8h12M9 3l5 5-5 5" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
                 </button>
@@ -440,7 +451,7 @@
                 <span class="subtext">Supports Markdown (.md), Plaintext (.txt), PDF (.pdf), Word (.docx), and CSV (.csv).</span>
               </div>
               <button type="button" class="btn-outline-sm" id="btn-lib-rebuild">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="icon-refresh" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="icon-refresh" aria-hidden="true">
                   <path d="M14 8A6 6 0 1 1 8 2c2.5 0 4.5 1.5 5.5 3.5"/>
                   <path d="M14 2v3.5H10.5"/>
                 </svg>
@@ -451,7 +462,7 @@
             <div class="upload-dropzone" id="lib-dropzone">
               <input type="file" id="lib-file-input" class="hidden-file-input" accept=".md,.txt,.pdf,.docx,.csv" aria-label="Upload document file" />
               <div class="dropzone-body">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon-upload" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon-upload" aria-hidden="true">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                   <polyline points="17 8 12 3 7 8"/>
                   <line x1="12" y1="3" x2="12" y2="15"/>
@@ -523,7 +534,7 @@
             <span class="subtext">Enter your Enterprise AI Employee API key to authorize requests.</span>
           </div>
           <button type="button" class="btn-icon" id="btn-close-api-key-prompt" aria-label="Close dialog">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path d="M4 4l8 8M12 4l-8 8" stroke-linecap="round"/>
             </svg>
           </button>
@@ -555,7 +566,7 @@
             <span class="subtext">Data collection, isolation, and processing disclosures</span>
           </div>
           <button type="button" class="btn-icon" id="btn-close-privacy-terms" aria-label="Close dialog">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path d="M4 4l8 8M12 4l-8 8" stroke-linecap="round"/>
             </svg>
           </button>

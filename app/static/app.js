@@ -869,8 +869,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const kbRes = await apiFetch('/knowledge-base/stats');
     if (kbRes.ok && kbRes.data) {
       state.kbStats = kbRes.data;
-      const docs = kbRes.data.documents_count || 0;
-      const chunks = kbRes.data.chunks_count || 0;
+      const docs = kbRes.data.documents_count ?? kbRes.data.documents ?? 0;
+      const chunks = kbRes.data.chunks_count ?? kbRes.data.chunks ?? 0;
 
       if (homeKbDocCount) homeKbDocCount.textContent = String(docs);
       if (homeKbChunkCount) homeKbChunkCount.textContent = String(chunks);

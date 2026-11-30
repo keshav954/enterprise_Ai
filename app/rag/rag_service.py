@@ -124,6 +124,8 @@ def knowledge_base_stats() -> Dict[str, Any]:
     return {
         "knowledge_base_directory": str(KNOWLEDGE_BASE_DIR),
         "documents": len(sources),
+        "documents_count": len(sources),
         "chunks": len(documents),
+        "chunks_count": len(documents),
         "sources": sources,
     }
