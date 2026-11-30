@@ -333,3 +333,28 @@ def test_fastapi_docs_configuration():
         assert current_app.docs_url == "/docs"
         assert current_app.openapi_url == "/openapi.json"
 
+
+def test_security_headers_present():
+    """
+    Check 10.1: Security headers (nosniff, DENY, Referrer-Policy, Permissions-Policy)
+    must be present on HTTP responses.
+    """
+    test_client = TestClient(app)
+    res = test_client.get("/health")
+    assert res.status_code == 200
+    assert res.headers.get("X-Content-Type-Options") == "nosniff"
+    assert res.headers.get("X-Frame-Options") == "DENY"
+    assert res.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+    assert "geolocation=()" in res.headers.get("Permissions-Policy", "")
+
+
+def test_security_txt_endpoint():
+    """
+    Security contact disclosure endpoint RFC 9116.
+    """
+    test_client = TestClient(app)
+    res = test_client.get("/.well-known/security.txt")
+    assert res.status_code == 200
+    assert "Contact:" in res.text
+    assert "Expires:" in res.text
+
