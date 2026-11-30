@@ -14,16 +14,29 @@
   <!-- DOMPurify for XSS Protection (with SRI integrity check) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.9/purify.min.js" integrity="sha384-3HPB1XT51W3gGRxAmZ+qbZwRpRlFQL632y8x+adAqCr4Wp3TaWwCLSTAJJKbyWEK" crossorigin="anonymous"></script>
   
-  <!-- Atlas Stylesheet -->
+  <!-- Atlas Stylesheet (with relative fallback for file:// protocol) -->
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- File Protocol Warning Banner -->
+  <div id="file-protocol-warning" style="display:none; background:#2447E6; color:#ffffff; padding:12px 20px; text-align:center; font-family:'Inter', sans-serif; font-size:14px; line-height:1.5; z-index:99999; border-bottom:1px solid #1B38BE;">
+    ℹ️ <strong>Enterprise AI Employee:</strong> You opened this file directly from disk. To connect to the backend server and AI models, please navigate to <a href="http://localhost:8000" style="color:#ffffff; text-decoration:underline; font-weight:700;">http://localhost:8000</a> in your browser with the server running.
+  </div>
+  <script>
+    if (window.location.protocol === 'file:') {
+      document.addEventListener('DOMContentLoaded', function() {
+        var w = document.getElementById('file-protocol-warning');
+        if (w) w.style.display = 'block';
+      });
+    }
+  </script>
   <div class="atlas-app">
     <!-- Top Bar Navigation -->
     <header class="atlas-topbar" role="banner">
       <div class="topbar-left">
         <a href="#home" class="atlas-brand" id="brand-link" aria-label="Atlas Home">
-          <svg class="atlas-logo" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <svg class="atlas-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="width:28px; height:28px; max-width:28px; max-height:28px; flex-shrink:0;">
             <rect width="28" height="28" rx="8" fill="currentColor" fill-opacity="0.12" />
             <circle cx="14" cy="14" r="8" stroke="currentColor" stroke-width="2.5" />
             <circle cx="14" cy="14" r="3" fill="currentColor" />
@@ -568,5 +581,10 @@
 
   <!-- Main Controller Script -->
   <script src="/static/app.js"></script>
+  <script>
+    if (window.location.protocol === 'file:') {
+      document.write('<script src="app.js"><\/script>');
+    }
+  </script>
 </body>
 </html>
