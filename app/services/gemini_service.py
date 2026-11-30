@@ -183,7 +183,7 @@ def send_message(
                 "Your Google Gemini API free-tier quota has been exhausted for this model.\n\n"
                 "**How to resolve:**\n"
                 "- Replace `GEMINI_API_KEY` in your `.env` file with a new key from [Google AI Studio](https://aistudio.google.com/).\n"
-                "- Or switch to an available model in `.env` (e.g. `GEMINI_MODEL=gemini-2.5-flash-lite`).\n"
+                "- Or switch to an available model in `.env` (e.g. `GEMINI_MODEL=gemini-3.5-flash-lite`).\n"
                 "- Then restart the application."
             )
             return {

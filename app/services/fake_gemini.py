@@ -83,6 +83,8 @@ class FakeModel:
 class FakeModels:
     def list(self):
         return [
+            FakeModel("models/gemini-3.8-flash"),
+            FakeModel("models/gemini-3.5-flash-lite"),
             FakeModel("models/gemini-2.5-flash"),
             FakeModel("models/gemini-2.5-flash-lite"),
         ]
