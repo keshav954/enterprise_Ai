@@ -37,6 +37,7 @@ Thumbs.db
 *.db-wal
 app/memory/memory.db
 data/memory.db*
+data/backups/
 
 # Vector store runtime data
 data/chroma/
