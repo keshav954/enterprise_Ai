@@ -19,7 +19,7 @@ def test_settings_default_values(monkeypatch):
     s = Settings(
         _env_file=None,
     )
-    assert s.gemini_model == "gemini-2.5-flash"
+    assert s.gemini_model == "gemini-3.5-flash-lite"
     assert s.memory_db_path == "data/memory.db"
     assert s.max_message_chars == 4000
     assert s.host == "0.0.0.0"

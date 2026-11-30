@@ -233,7 +233,7 @@ def test_additional_coverage_edges():
     assert len(models) >= 2
 
     # Test simulated quota error in fake chat
-    chat = fake_client.chats.create("gemini-2.5-flash")
+    chat = fake_client.chats.create("gemini-3.5-flash-lite")
     with pytest.raises(Exception, match="RESOURCE_EXHAUSTED"):
         chat.send_message("trigger_quota_error")
 
