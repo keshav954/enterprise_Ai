@@ -81,7 +81,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 - **Persistent SQLite with WAL Mode:** `MEMORY_DB_PATH` defaults to `data/memory.db` (persistent Docker volume). Configured with `PRAGMA journal_mode=WAL` and `PRAGMA busy_timeout=5000` with automatic one-time migration from legacy paths.
 - **Tool Safety Caps & Traversal Guards:** File reads/writes capped at 1 MB. Tool output returned to the LLM truncated to 20,000 characters. All workspace, search, and code tools strictly reject absolute paths, traversal (`..`), and symlink escapes.
 - **Offline Test Double (`GEMINI_FAKE=1`):** Scriptable test double for zero-latency, quota-free CI and integration testing. Strictly forbidden in production (`ENV=production` refuses to start if `GEMINI_FAKE=1`).
-- **Verified Model Default:** Documented default model `gemini-3.8-flash` verified via Google GenAI models API.
+- **Verified Model Default:** Documented default model `gemini-2.5-flash` verified via Google GenAI models API.
 
 ---
 

@@ -848,7 +848,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const healthRes = await apiFetch('/health');
     if (healthRes.ok && healthRes.data) {
       state.model = healthRes.data.model || 'Gemini';
-      if (homeUsageModel) homeUsageModel.textContent = state.model;
+      const isFake = Boolean(healthRes.data.gemini_fake);
+      if (homeUsageModel) {
+        homeUsageModel.textContent = isFake ? `${state.model} (Demo)` : state.model;
+        if (isFake) {
+          homeUsageModel.setAttribute('title', 'Running in offline simulation mode (GEMINI_FAKE=1). Add GEMINI_API_KEY in .env for live Gemini AI.');
+        }
+      }
     }
 
     // 2. Fetch Available Tools (/tools)
