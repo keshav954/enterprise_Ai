@@ -30,6 +30,10 @@ jobs:
         run: |
           ruff check .
 
+      - name: Dependency vulnerability audit (fail on high/critical)
+        run: |
+          python scripts/check_pip_audit.py
+
       - name: Run Pytest with 80% minimum coverage
         env:
           ENV: development

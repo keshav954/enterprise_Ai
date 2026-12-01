@@ -25,7 +25,7 @@ ENV PATH="/opt/venv/bin:$PATH"
 
 # Install CPU-only torch first to avoid downloading multi-gigabyte CUDA binaries
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir torch --extra-index-url https://download.pytorch.org/whl/cpu
+    pip install --no-cache-dir torch==2.15.0 --extra-index-url https://download.pytorch.org/whl/cpu
 
 # Install production dependencies (no pytest / dev packages)
 COPY requirements.txt .
