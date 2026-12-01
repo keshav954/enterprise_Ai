@@ -16,6 +16,8 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - ENV=${ENV:-production}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}
+      - GEMINI_FALLBACK_MODELS=${GEMINI_FALLBACK_MODELS:-gemini-3.5-flash-lite}
       - MEMORY_DB_PATH=/app/data/memory.db
     volumes:
       # Persistent host volume mounts for persistent data across restarts

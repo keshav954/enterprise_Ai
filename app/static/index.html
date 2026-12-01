@@ -197,13 +197,18 @@
                 </div>
                 <div class="metric-row">
                   <span class="metric-label">Vector Storage</span>
-                  <span class="metric-value font-mono">ChromaDB</span>
+                  <span class="metric-value font-mono">SQLite + NumPy</span>
                 </div>
                 <div class="metric-row">
                   <span class="metric-label">Status</span>
                   <span class="metric-value success" id="home-kb-status">Synced</span>
                 </div>
               </div>
+            </div>
+
+            <div class="kb-empty-banner hidden" id="home-kb-empty">
+              <p class="subtext">Your library is empty. Upload your first document to enable grounded answers.</p>
+              <button type="button" class="btn-outline-sm" id="btn-home-upload-first">Upload first document</button>
             </div>
           </div>
 

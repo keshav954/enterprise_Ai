@@ -23,6 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
     pendingApprovalsCount: 0,
     sessions: [],
     isAdmin: true,
+    authRequired: false,
     theme: localStorage.getItem('enterprise_ai_theme') || 'light',
     isTaskRunning: false,
     currentSources: [],
@@ -66,6 +67,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const homeKbDocCount = document.getElementById('home-kb-doc-count');
   const homeKbChunkCount = document.getElementById('home-kb-chunk-count');
   const homeKbStatus = document.getElementById('home-kb-status');
+  const homeKbEmpty = document.getElementById('home-kb-empty');
+  const btnHomeUploadFirst = document.getElementById('btn-home-upload-first');
   const homeActivityList = document.getElementById('home-activity-list');
   const homeActivityCount = document.getElementById('home-activity-count');
   const homeUsageModel = document.getElementById('home-usage-model');
@@ -151,8 +154,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const response = await fetch(url, finalOptions);
 
       if (response.status === 401) {
-        showToast('Authentication required (401). Please check your API key.', 'toast-error');
-        openApiKeyModal();
+        const modalAlreadyOpen = apiKeyPromptModal && !apiKeyPromptModal.classList.contains('hidden');
+        if (!modalAlreadyOpen) {
+          showToast('Authentication required (401). Please enter your API key.', 'toast-error');
+          openApiKeyModal();
+        }
         return { ok: false, status: 401, data: null };
       }
 
@@ -374,10 +380,25 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnSavePromptKey && promptApiKeyInput) {
       btnSavePromptKey.addEventListener('click', () => {
         const enteredKey = promptApiKeyInput.value.trim();
+        if (!enteredKey && state.authRequired) {
+          if (modalApiKeyError) {
+            modalApiKeyError.textContent = 'Please enter the APP_API_KEY printed in your terminal or saved in .env.';
+            modalApiKeyError.classList.remove('hidden');
+          }
+          promptApiKeyInput.focus();
+          return;
+        }
         setApiKey(enteredKey);
         closeApiKeyModal();
         showToast('API key updated successfully.', 'toast-success');
         loadDashboardData();
+      });
+
+      promptApiKeyInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          btnSavePromptKey.click();
+        }
       });
     }
 
@@ -446,6 +467,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (btnHomeViewLibrary) {
       btnHomeViewLibrary.addEventListener('click', () => showScreen('library'));
+    }
+
+    if (btnHomeUploadFirst) {
+      btnHomeUploadFirst.addEventListener('click', () => showScreen('library'));
     }
   }
 
@@ -847,6 +872,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // 1. Fetch Health Check (/health)
     const healthRes = await apiFetch('/health');
     if (healthRes.ok && healthRes.data) {
+      state.authRequired = Boolean(healthRes.data.auth_required);
       state.model = healthRes.data.model || 'Gemini';
       const isFake = Boolean(healthRes.data.gemini_fake);
       if (homeUsageModel) {
@@ -854,6 +880,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isFake) {
           homeUsageModel.setAttribute('title', 'Running in offline simulation mode (GEMINI_FAKE=1). Add GEMINI_API_KEY in .env for live Gemini AI.');
         }
+      }
+      if (state.authRequired && !state.apiKey) {
+        openApiKeyModal();
+        return;
       }
     }
 
@@ -880,7 +910,22 @@ document.addEventListener('DOMContentLoaded', () => {
         const progress = Math.min(docs * 20, circumference);
         homeKbRing.style.strokeDashoffset = String(circumference - progress);
       }
-      if (homeKbStatus) homeKbStatus.textContent = 'Synced';
+      if (homeKbStatus) {
+        if (docs === 0) {
+          homeKbStatus.textContent = 'Empty — Upload a document';
+          homeKbStatus.className = 'metric-value subtext';
+        } else {
+          homeKbStatus.textContent = 'Synced';
+          homeKbStatus.className = 'metric-value success';
+        }
+      }
+      if (homeKbEmpty) {
+        if (docs === 0) {
+          homeKbEmpty.classList.remove('hidden');
+        } else {
+          homeKbEmpty.classList.add('hidden');
+        }
+      }
     }
 
     // 4. Fetch Workflows (/workflows/tasks)
@@ -1431,9 +1476,21 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!docs || docs.length === 0) {
       libDocsTbody.innerHTML = `
         <tr>
-          <td colspan="4" class="empty-table-cell">No documents found in knowledge base.</td>
+          <td colspan="4" class="empty-table-cell">
+            <div class="library-empty-state" id="lib-empty-state">
+              <p class="empty-state-title">Your library is empty</p>
+              <p class="subtext">Upload your first document (.md, .txt, .pdf, .docx, or .csv) above to enable grounded answers and citations.</p>
+              <button type="button" class="btn-primary-sm" id="btn-lib-empty-upload">Upload First Document</button>
+            </div>
+          </td>
         </tr>
       `;
+      const btnEmptyUpload = document.getElementById('btn-lib-empty-upload');
+      if (btnEmptyUpload) {
+        btnEmptyUpload.addEventListener('click', () => {
+          if (libFileInput) libFileInput.click();
+        });
+      }
       return;
     }
 

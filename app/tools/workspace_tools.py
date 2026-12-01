@@ -34,16 +34,21 @@ def get_workspace_dir() -> Path:
     user_workspace = WORKSPACE_DIR / subfolder
     user_workspace.mkdir(parents=True, exist_ok=True)
 
-    # Seed initial datasets for dev_default if present in base workspace
-    if subfolder == "dev_default":
-        for seed_file in ["monthly_sales.csv", "operations_tasks.csv"]:
-            base_seed = WORKSPACE_DIR / seed_file
-            target_seed = user_workspace / seed_file
-            if base_seed.exists() and not target_seed.exists():
-                try:
-                    shutil.copy2(base_seed, target_seed)
-                except Exception:
-                    pass
+    # Seed sample workspace datasets only when SEED_SAMPLE_DATA is enabled
+    from app.config.settings import settings
+
+    if settings.seed_sample_data:
+        samples_ws = PROJECT_ROOT / "samples" / "workspace"
+        for seed_dir in (WORKSPACE_DIR, samples_ws):
+            if seed_dir.exists():
+                for base_seed in seed_dir.iterdir():
+                    if base_seed.is_file() and not base_seed.name.startswith("."):
+                        target_seed = user_workspace / base_seed.name
+                        if not target_seed.exists():
+                            try:
+                                shutil.copy2(base_seed, target_seed)
+                            except Exception:
+                                pass
 
     return user_workspace
 

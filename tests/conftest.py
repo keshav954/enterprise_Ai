@@ -23,10 +23,10 @@ def _isolate_test_environment(monkeypatch, tmp_path):
     memory_service.set_db_path(db_file)
     monkeypatch.setattr(settings, "memory_db_path", str(db_file))
 
-    # 2. ChromaDB isolation
-    test_chroma = tmp_path / "data" / "chroma"
-    test_chroma.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr("app.rag.vector_store.CHROMA_DIR", test_chroma)
+    # 2. Vector store isolation
+    test_vectors = tmp_path / "data" / "vectors"
+    test_vectors.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("app.rag.vector_store.VECTOR_STORE_DIR", test_vectors)
 
     # 3. Workspace isolation
     test_workspace = tmp_path / "workspace"
@@ -40,14 +40,9 @@ def _isolate_test_environment(monkeypatch, tmp_path):
     monkeypatch.setattr("app.tools.data_tools.REPORTS_DIR", test_reports)
     monkeypatch.setattr("app.tools.data_tools.CHARTS_DIR", test_charts)
 
-    # 5. Knowledge base isolation
+    # 5. Knowledge base isolation (empty by default, matching production)
     test_kb = tmp_path / "knowledge_base"
     test_kb.mkdir(parents=True, exist_ok=True)
-    real_kb = PROJECT_ROOT / "knowledge_base"
-    if real_kb.exists():
-        for f in real_kb.glob("*"):
-            if f.is_file() and f.name != "test_policy_doc.md":
-                shutil.copy2(f, test_kb / f.name)
     monkeypatch.setattr("app.rag.document_loader.KNOWLEDGE_BASE_DIR", test_kb)
     monkeypatch.setattr("app.rag.rag_service.KNOWLEDGE_BASE_DIR", test_kb)
     monkeypatch.setattr("app.routes.knowledge_base.KNOWLEDGE_BASE_DIR", test_kb)
@@ -65,5 +60,22 @@ def _isolate_test_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "env", "development")
     monkeypatch.setattr(settings, "gemini_fake", True)
     monkeypatch.setenv("GEMINI_FAKE", "1")
+    monkeypatch.setattr(settings, "seed_sample_data", False)
+    monkeypatch.setenv("SEED_SAMPLE_DATA", "0")
     monkeypatch.setattr(settings, "app_api_key", "")
     monkeypatch.delenv("APP_API_KEY", raising=False)
+
+
+@pytest.fixture
+def seed_kb_samples():
+    """Copy sample documents from samples/knowledge_base into the isolated test KB."""
+    from app.rag import document_loader
+
+    samples_kb = PROJECT_ROOT / "samples" / "knowledge_base"
+    target_kb = document_loader.KNOWLEDGE_BASE_DIR
+    target_kb.mkdir(parents=True, exist_ok=True)
+    if samples_kb.exists():
+        for f in samples_kb.glob("*"):
+            if f.is_file() and not f.name.startswith("."):
+                shutil.copy2(f, target_kb / f.name)
+    return target_kb

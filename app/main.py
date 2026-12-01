@@ -1,21 +1,24 @@
 import logging
 import os
+import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config.settings import settings
+from app.rag.rag_service import seed_sample_data
 from app.routes.analytics import router as analytics_router
 from app.routes.chat import router as chat_router
 from app.routes.knowledge_base import router as knowledge_base_router
 from app.routes.workflows import router as workflows_router
 from app.security.guard import verify_api_key
+from app.services.gemini_service import verify_configured_model_availability
 from app.tools.company_tools import TOOLS
 
 
@@ -134,6 +137,16 @@ async def lifespan(app: FastAPI):
     is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").lower() in ("1", "true", "yes")
     if settings.env.lower() == "production" and is_fake:
         raise RuntimeError("GEMINI_FAKE test double is strictly forbidden when ENV=production.")
+
+    verify_configured_model_availability()
+    seed_result = seed_sample_data()
+    if seed_result.get("seeded"):
+        logger.info(
+            "Seeded sample data (kb_files=%d, workspace_files=%d).",
+            seed_result["knowledge_base_copied"],
+            seed_result["workspace_copied"],
+            extra={"request_id": "startup"},
+        )
 
     logger.info(
         "Enterprise AI Employee API starting – %d tools registered. (env=%s)",
@@ -263,18 +276,35 @@ def home(request: Request):
     }
 
 
+def _is_authenticated_caller(request: Request) -> bool:
+    """Return True if the request presents a valid Bearer token matching configured API keys."""
+    valid_keys = settings.api_keys
+    if not valid_keys:
+        return False
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return False
+    provided_key = auth[7:].strip()
+    return any(secrets.compare_digest(provided_key, vk) for vk in valid_keys)
+
+
 @app.get("/health")
-def health_check():
-    """Health check endpoint for Docker / load-balancer probes and monitoring (auth exempt)."""
+def health_check(request: Request):
+    """Health check endpoint for Docker / load-balancer probes and monitoring (auth exempt).
+    Model name is only disclosed to authenticated callers.
+    """
     has_real_key = bool(settings.gemini_api_key or os.getenv("GEMINI_API_KEY"))
     is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").lower() in ("1", "true", "yes")
-    return {
+    payload = {
         "status": "healthy",
         "version": app.version,
-        "model": settings.gemini_model,
         "gemini_configured": has_real_key,
         "gemini_fake": is_fake,
+        "auth_required": bool(settings.api_keys),
     }
+    if _is_authenticated_caller(request):
+        payload["model"] = settings.gemini_model
+    return payload
 
 
 @app.get("/dashboard")
@@ -285,9 +315,18 @@ def dashboard():
 
 @app.get("/.well-known/security.txt", include_in_schema=False)
 def security_txt():
-    """Security contact disclosure per RFC 9116."""
+    """Security contact disclosure per RFC 9116. Returns 404 when SECURITY_CONTACT is unset."""
+    raw_contact = (settings.security_contact or os.getenv("SECURITY_CONTACT", "")).strip()
+    if not raw_contact:
+        raise HTTPException(status_code=404, detail="security.txt not configured")
+
+    if "://" not in raw_contact and not raw_contact.lower().startswith(("mailto:", "tel:")) and "@" in raw_contact:
+        contact_line = f"mailto:{raw_contact}"
+    else:
+        contact_line = raw_contact
+
     content = (
-        "Contact: mailto:security@example.com\n"
+        f"Contact: {contact_line}\n"
         "Expires: 2027-12-31T23:59:59.000Z\n"
         "Preferred-Languages: en\n"
         "Policy: Please report security vulnerabilities responsibly.\n"

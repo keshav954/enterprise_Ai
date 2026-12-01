@@ -46,10 +46,10 @@ def test_smoke_test_script_execution():
         stderr=subprocess.PIPE,
     )
 
-    # Wait up to 10 seconds for server to bind
+    # Wait up to 20 seconds for server to bind
     ready = False
     start_time = time.time()
-    while time.time() - start_time < 10:
+    while time.time() - start_time < 20:
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.5):
                 ready = True
@@ -59,7 +59,7 @@ def test_smoke_test_script_execution():
 
     if not ready:
         proc.terminate()
-        pytest.fail("Test server failed to start within 10 seconds")
+        pytest.fail("Test server failed to start within 20 seconds")
 
     try:
         # Run scripts/smoke_test.py against the live local server

@@ -144,7 +144,7 @@ sudo certbot renew --dry-run
 
 ## 6. Automated Persistent Backups
 
-Create a daily backup script for SQLite chat history and ChromaDB vectors:
+Create a daily backup script for SQLite chat history and vector embeddings:
 ```bash
 sudo mkdir -p /opt/backups
 sudo tee /opt/enterprise-ai/scripts/backup.sh > /dev/null << 'EOF'
@@ -158,8 +158,8 @@ echo "Backing up SQLite database..."
 # Use SQLite safe backup API to snapshot active WAL database safely
 sqlite3 /opt/enterprise-ai/data/memory.db ".backup '$BACKUP_DIR/memory.db'"
 
-echo "Backing up ChromaDB..."
-tar -czf "$BACKUP_DIR/chroma.tar.gz" -C /opt/enterprise-ai/data chroma
+echo "Backing up vector store..."
+tar -czf "$BACKUP_DIR/vectors.tar.gz" -C /opt/enterprise-ai/data vectors
 
 echo "Backup completed successfully to $BACKUP_DIR"
 

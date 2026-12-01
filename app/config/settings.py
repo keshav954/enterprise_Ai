@@ -6,15 +6,23 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
+# Single source of truth for default LLM model and fallback chain
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_FALLBACK_MODELS = "gemini-3.5-flash-lite"
+
 
 class Settings(BaseSettings):
     gemini_api_key: str = Field(default="", validation_alias="GEMINI_API_KEY")
-    gemini_model: str = Field(default="gemini-3.8-flash", validation_alias="GEMINI_MODEL")
+    gemini_model: str = Field(default=DEFAULT_GEMINI_MODEL, validation_alias="GEMINI_MODEL")
+    gemini_fallback_models: str = Field(
+        default=DEFAULT_GEMINI_FALLBACK_MODELS,
+        validation_alias="GEMINI_FALLBACK_MODELS",
+    )
     gemini_fake: bool = Field(default=False, validation_alias="GEMINI_FAKE")
     max_sessions: int = Field(default=100, validation_alias="MAX_SESSIONS")
 
     # Deployment settings
-    host: str = Field(default="0.0.0.0", validation_alias="HOST")
+    host: str = Field(default="127.0.0.1", validation_alias="HOST")
     port: int = Field(default=8000, validation_alias="PORT")
     debug: bool = Field(default=False, validation_alias="DEBUG")
     env: str = Field(default="development", validation_alias="ENV")
@@ -36,6 +44,8 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("RATE_LIMIT_HEAVY_PER_MIN"),
     )
     max_message_chars: int = Field(default=4000, validation_alias="MAX_MESSAGE_CHARS")
+    security_contact: str = Field(default="", validation_alias="SECURITY_CONTACT")
+    seed_sample_data: bool = Field(default=False, validation_alias="SEED_SAMPLE_DATA")
 
     # Database
     memory_db_path: str = Field(default="data/memory.db", validation_alias="MEMORY_DB_PATH")
@@ -69,6 +79,14 @@ class Settings(BaseSettings):
         if keys:
             return [keys[0]]
         return []
+
+    @property
+    def fallback_models(self) -> List[str]:
+        """Returns parsed list of fallback models from GEMINI_FALLBACK_MODELS."""
+        raw = self.gemini_fallback_models.strip()
+        if not raw:
+            return []
+        return [m.strip() for m in raw.split(",") if m.strip()]
 
     @property
     def rate_limit_per_minute(self) -> int:

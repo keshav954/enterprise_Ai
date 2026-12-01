@@ -1,4 +1,4 @@
-"""Automated hot backup script for SQLite memory database and Chroma vector store.
+"""Automated hot backup script for SQLite memory database and vector store.
 
 Usage:
     python scripts/backup_db.py [--keep 7] [--dest data/backups]
@@ -16,7 +16,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB_PATH = DATA_DIR / "memory.db"
-DEFAULT_CHROMA_DIR = DATA_DIR / "chroma"
+DEFAULT_VECTORS_DIR = DATA_DIR / "vectors"
 DEFAULT_BACKUP_DIR = DATA_DIR / "backups"
 
 
@@ -42,21 +42,21 @@ def backup_sqlite(source_path: Path, dest_dir: Path, timestamp: str) -> Path | N
         dest_conn.close()
 
 
-def backup_chroma(source_dir: Path, dest_dir: Path, timestamp: str) -> Path | None:
-    """Create a snapshot archive of ChromaDB embeddings."""
+def backup_vectors(source_dir: Path, dest_dir: Path, timestamp: str) -> Path | None:
+    """Create a snapshot archive of the SQLite vector store."""
     if not source_dir.exists():
-        print(f"[SKIP] Chroma directory not found at {source_dir}")
+        print(f"[SKIP] Vector store directory not found at {source_dir}")
         return None
 
     dest_dir.mkdir(parents=True, exist_ok=True)
-    archive_base = dest_dir / f"chroma_{timestamp}"
-    print(f"[INFO] Backing up Chroma embeddings: {source_dir} -> {archive_base}.zip")
+    archive_base = dest_dir / f"vectors_{timestamp}"
+    print(f"[INFO] Backing up vector embeddings: {source_dir} -> {archive_base}.zip")
     archive_path = shutil.make_archive(
         base_name=str(archive_base),
         format="zip",
         root_dir=source_dir,
     )
-    print(f"[SUCCESS] Chroma backup created ({Path(archive_path).stat().st_size} bytes)")
+    print(f"[SUCCESS] Vector store backup created ({Path(archive_path).stat().st_size} bytes)")
     return Path(archive_path)
 
 
@@ -65,7 +65,7 @@ def prune_old_backups(dest_dir: Path, keep_count: int) -> None:
     if keep_count <= 0:
         return
 
-    for pattern in ("memory_*.db", "chroma_*.zip"):
+    for pattern in ("memory_*.db", "vectors_*.zip"):
         files = sorted(dest_dir.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
         for old_file in files[keep_count:]:
             try:
@@ -78,7 +78,7 @@ def prune_old_backups(dest_dir: Path, keep_count: int) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Backup Enterprise AI storage")
     parser.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH, help="Path to SQLite database")
-    parser.add_argument("--chroma-dir", type=Path, default=DEFAULT_CHROMA_DIR, help="Path to Chroma directory")
+    parser.add_argument("--vectors-dir", type=Path, default=DEFAULT_VECTORS_DIR, help="Path to vector store directory")
     parser.add_argument("--dest", type=Path, default=DEFAULT_BACKUP_DIR, help="Destination directory for backups")
     parser.add_argument("--keep", type=int, default=7, help="Number of recent backups to keep (default: 7)")
     args = parser.parse_args()
@@ -88,7 +88,7 @@ def main() -> int:
 
     print(f"=== Starting Enterprise AI Employee Backup [{timestamp}] ===")
     backup_sqlite(args.db_path, args.dest, timestamp)
-    backup_chroma(args.chroma_dir, args.dest, timestamp)
+    backup_vectors(args.vectors_dir, args.dest, timestamp)
     prune_old_backups(args.dest, args.keep)
     print("=== Backup completed successfully ===")
     return 0

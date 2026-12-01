@@ -31,16 +31,19 @@ else
     source .venv/bin/activate
 fi
 
-# 4. Open browser
+# 4. Ensure APP_API_KEY exists in .env (generated once with secrets.token_urlsafe(32))
+python3 -c "from pathlib import Path; from run import ensure_env_api_key; ensure_env_api_key(Path('.env'), Path('.env.example'))"
+
+# 5. Open browser
 (
     sleep 3
     if command -v xdg-open &> /dev/null; then
-        xdg-open "http://localhost:8000"
+        xdg-open "http://127.0.0.1:8000"
     elif command -v open &> /dev/null; then
-        open "http://localhost:8000"
+        open "http://127.0.0.1:8000"
     fi
 ) &
 
-# 5. Start Server
-echo "[INFO] Starting Enterprise AI Employee server on http://localhost:8000 ..."
-python3 run.py --host 0.0.0.0 --port 8000
+# 6. Start Server (binds to 127.0.0.1 by default; pass --host explicitly if exposing externally)
+echo "[INFO] Starting Enterprise AI Employee server on http://127.0.0.1:8000 ..."
+python3 run.py --port 8000 "$@"

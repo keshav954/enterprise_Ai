@@ -1,25 +1,29 @@
 """
 Persistent vector store for Enterprise AI Employee.
 Uses:
-- ChromaDB for persistent vector storage
-- SentenceTransformers for local embeddings
-- Rich source & citation metadata
-Note: chromadb and sentence_transformers are imported lazily inside functions
-so that importing app.main remains lightweight and fast.
+- SQLite (`data/vectors/vectors.sqlite3`) for persistent embedding & metadata storage
+- NumPy for fast vectorized cosine similarity search
+- SentenceTransformers for local embeddings (lazy-loaded on first query/rebuild)
 """
+import sqlite3
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List
 
+import numpy as np
+
 from app.rag.document_loader import build_documents
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-CHROMA_DIR = PROJECT_ROOT / "data" / "chroma"
+VECTOR_STORE_DIR = PROJECT_ROOT / "data" / "vectors"
 COLLECTION_NAME = "enterprise_ai_knowledge"
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 
 TOP_K = 5
 MAX_DISTANCE = 1.7
+
+_store_lock = threading.Lock()
 
 
 @lru_cache(maxsize=1)
@@ -29,21 +33,35 @@ def get_embedding_model():
     return SentenceTransformer(EMBEDDING_MODEL)
 
 
-@lru_cache(maxsize=1)
-def get_chroma_client():
-    """Create a persistent ChromaDB client (lazy load)."""
-    import chromadb
-    CHROMA_DIR.mkdir(parents=True, exist_ok=True)
-    return chromadb.PersistentClient(path=str(CHROMA_DIR))
+def _get_db_path() -> Path:
+    VECTOR_STORE_DIR.mkdir(parents=True, exist_ok=True)
+    return VECTOR_STORE_DIR / "vectors.sqlite3"
 
 
-def get_collection():
-    """Get or create the knowledge-base collection."""
-    client = get_chroma_client()
-    return client.get_or_create_collection(
-        name=COLLECTION_NAME,
-        metadata={"description": "Enterprise AI Employee knowledge base"},
-    )
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(str(_get_db_path()), timeout=5.0)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS embeddings (
+            id TEXT PRIMARY KEY,
+            document TEXT NOT NULL,
+            source TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            file_type TEXT NOT NULL,
+            page INTEGER NOT NULL,
+            chunk_id INTEGER NOT NULL,
+            embedding BLOB NOT NULL
+        )
+    """)
+    return conn
+
+
+def _vector_count() -> int:
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()
+        return int(row[0]) if row else 0
+    finally:
+        conn.close()
 
 
 def build_vector_index() -> Dict[str, Any]:
@@ -51,50 +69,51 @@ def build_vector_index() -> Dict[str, Any]:
     Build or rebuild the vector index from knowledge-base documents.
     """
     documents = build_documents()
-    if not documents:
-        return {
-            "status": "error",
-            "message": "Knowledge base is empty.",
-            "documents": 0,
-            "chunks": 0,
-        }
+    with _store_lock:
+        conn = _connect()
+        try:
+            conn.execute("DELETE FROM embeddings")
+            if not documents:
+                conn.commit()
+                return {
+                    "status": "error",
+                    "message": "Knowledge base is empty.",
+                    "documents": 0,
+                    "chunks": 0,
+                }
 
-    model = get_embedding_model()
-    client = get_chroma_client()
+            model = get_embedding_model()
+            texts = [document["text"] for document in documents]
+            embeddings = np.asarray(
+                model.encode(texts, show_progress_bar=False),
+                dtype=np.float32,
+            )
 
-    try:
-        client.delete_collection(COLLECTION_NAME)
-    except Exception:
-        pass
+            rows = []
+            for index, document in enumerate(documents):
+                vec_bytes = np.asarray(embeddings[index], dtype=np.float32).tobytes()
+                rows.append((
+                    f"{document['source']}::{index}",
+                    document["text"],
+                    str(document.get("source", "")),
+                    str(document.get("filename", "")),
+                    str(document.get("file_type", "TEXT")),
+                    int(document.get("page") or 0),
+                    int(document.get("chunk_id", index)),
+                    vec_bytes,
+                ))
 
-    collection = client.get_or_create_collection(
-        name=COLLECTION_NAME,
-        metadata={"description": "Enterprise AI Employee knowledge base"},
-    )
-
-    texts = [document["text"] for document in documents]
-
-    embeddings = model.encode(texts, show_progress_bar=False).tolist()
-
-    ids = []
-    metadatas = []
-
-    for index, document in enumerate(documents):
-        ids.append(f"{document['source']}::{index}")
-        metadatas.append({
-            "source": str(document.get("source", "")),
-            "filename": str(document.get("filename", "")),
-            "file_type": str(document.get("file_type", "TEXT")),
-            "page": int(document.get("page") or 0),
-            "chunk_id": int(document.get("chunk_id", index)),
-        })
-
-    collection.add(
-        ids=ids,
-        documents=texts,
-        embeddings=embeddings,
-        metadatas=metadatas,
-    )
+            conn.executemany(
+                """
+                INSERT INTO embeddings
+                    (id, document, source, filename, file_type, page, chunk_id, embedding)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            conn.commit()
+        finally:
+            conn.close()
 
     return {
         "status": "success",
@@ -102,45 +121,61 @@ def build_vector_index() -> Dict[str, Any]:
         "embedding_model": EMBEDDING_MODEL,
         "documents": len(set(doc["source"] for doc in documents)),
         "chunks": len(documents),
-        "vector_count": collection.count(),
+        "vector_count": len(documents),
     }
 
 
 def search_vector_store(query: str, top_k: int = TOP_K) -> List[Dict[str, Any]]:
-    """Search the knowledge base using semantic similarity with citations."""
+    """Search the knowledge base using cosine similarity with citations."""
     if not query or not query.strip():
         return []
 
-    collection = get_collection()
+    if _vector_count() == 0:
+        build_res = build_vector_index()
+        if build_res.get("status") != "success":
+            return []
 
-    if collection.count() == 0:
-        build_vector_index()
-        collection = get_collection()
+    with _store_lock:
+        conn = _connect()
+        try:
+            rows = conn.execute(
+                "SELECT document, source, filename, file_type, page, chunk_id, embedding FROM embeddings"
+            ).fetchall()
+        finally:
+            conn.close()
+
+    if not rows:
+        return []
 
     model = get_embedding_model()
-    query_embedding = model.encode([query.strip()]).tolist()
+    query_vec = np.asarray(model.encode([query.strip()])[0], dtype=np.float32)
+    q_norm = float(np.linalg.norm(query_vec))
+    if q_norm > 0.0:
+        query_vec = query_vec / q_norm
 
-    results = collection.query(
-        query_embeddings=query_embedding,
-        n_results=top_k,
-    )
+    matrix = np.vstack([np.frombuffer(r[6], dtype=np.float32) for r in rows])
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    norms = np.where(norms > 0.0, norms, 1.0)
+    normalized = matrix / norms
 
-    documents = results.get("documents", [[]])[0]
-    metadatas = results.get("metadatas", [[]])[0]
-    distances = results.get("distances", [[]])[0]
+    similarities = normalized @ query_vec
+    distances = 1.0 - similarities
+    ranked_indices = np.argsort(distances)[: max(1, top_k)]
 
-    output = []
-    for document, metadata, distance in zip(documents, metadatas, distances):
+    output: List[Dict[str, Any]] = []
+    for idx in ranked_indices:
+        distance = float(distances[idx])
         if distance > MAX_DISTANCE:
             continue
+        doc_text, source, filename, file_type, page, chunk_id, _ = rows[idx]
         output.append({
-            "text": document,
-            "source": metadata.get("source"),
-            "filename": metadata.get("filename"),
-            "file_type": metadata.get("file_type"),
-            "page": metadata.get("page") if metadata.get("page") else None,
-            "chunk_id": metadata.get("chunk_id"),
-            "distance": round(float(distance), 4),
+            "text": doc_text,
+            "source": source,
+            "filename": filename,
+            "file_type": file_type,
+            "page": page if page else None,
+            "chunk_id": chunk_id,
+            "distance": round(distance, 4),
         })
 
     return output
@@ -148,10 +183,9 @@ def search_vector_store(query: str, top_k: int = TOP_K) -> List[Dict[str, Any]]:
 
 def vector_store_stats() -> Dict[str, Any]:
     """Return vector database statistics."""
-    collection = get_collection()
     return {
         "collection_name": COLLECTION_NAME,
-        "total_vectors": collection.count(),
+        "total_vectors": _vector_count(),
         "embedding_model": EMBEDDING_MODEL,
-        "storage_directory": str(CHROMA_DIR),
+        "storage_directory": str(VECTOR_STORE_DIR),
     }

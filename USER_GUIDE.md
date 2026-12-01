@@ -36,7 +36,7 @@ The platform is organized into 4 dedicated screens accessible from the top navig
 
 ### Screen 1: Home Dashboard
 - **Goal Bar:** Enter any business goal or question, or click quick-start chips (e.g. *Analyze monthly_sales.csv*, *Summarize handbook policies*).
-- **Knowledge Base Bento:** Displays active document counts, semantic chunk counts, and ChromaDB vector synchronization status.
+- **Knowledge Base Bento:** Displays active document counts, semantic chunk counts, and vector index synchronization status.
 - **Approvals Tile:** Shows pending workflow human-approval gates requiring authorization.
 - **Usage Metrics:** Displays the active foundation model (`gemini-3.8-flash`), registered tools (38 total), and server status.
 - **Recent Activity:** Instant 1-click access to resume previous task sessions.
@@ -56,10 +56,11 @@ The platform is organized into 4 dedicated screens accessible from the top navig
 - Audit details: Goal summary, proposed file modifications, caller identity, and timestamps.
 
 ### Screen 4: Knowledge Library (RAG)
+- Starts empty by default so only your organization's documents are indexed. (Set `SEED_SAMPLE_DATA=1` in `.env` if you want to load the demo documents and datasets from `samples/`.)
 - Manage the enterprise documents that inform the AI employee.
 - Supported file types: `.md`, `.txt`, `.pdf`, `.docx`, `.csv` (up to 5 MB per file).
 - Drop new company documents into `knowledge_base/` or upload via the Library UI.
-- Click **Rebuild Knowledge Base** to re-index all semantic vectors in ChromaDB.
+- Click **Rebuild Knowledge Base** to re-index all semantic vectors in the SQLite vector store.
 
 ---
 
@@ -98,7 +99,7 @@ All settings are configured via the **`.env`** file:
 | `ENV` | `development` / `production` | Set `production` for strict lockdown |
 
 ### Automated Backups
-To create an instant, non-locking hot backup of your SQLite memory and ChromaDB vector store:
+To create an instant, non-locking hot backup of your SQLite memory and vector store:
 ```bash
 python scripts/backup_db.py
 ```

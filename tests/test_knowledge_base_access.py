@@ -69,7 +69,7 @@ def test_rebuild_tool_admin_enforcement():
     assert "Access Denied" not in res_admin
 
 
-def test_upload_duplicate_without_overwrite_returns_409():
+def test_upload_duplicate_without_overwrite_returns_409(seed_kb_samples):
     """Uploading an existing filename without overwrite=true must return 409 Conflict."""
     admin_headers = {"Authorization": f"Bearer {ADMIN_KEY}"}
     existing_file = "company_handbook.md"
