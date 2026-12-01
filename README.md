@@ -65,6 +65,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 - **CORS Hardening (`ALLOWED_ORIGINS`):** Origins configured via comma-separated list. Wildcard `*` is strictly forbidden from combining with `allow_credentials=True`.
 - **Subresource Integrity (SRI) & XSS Protection:** Web dashboard uses DOMPurify sanitization and enforces SRI sha384 hashes with `crossorigin="anonymous"` on all CDN assets.
 - **Request-ID Tracing & Safe Structured Logging:** Middleware assigns a unique `X-Request-ID` to every request. Unhandled exceptions are logged with full stack traces on the server while returning generic sanitized messages (`Internal Server Error. Request ID: ...`) to clients. Sensitive keys and message bodies are never logged.
+- **Vulnerability Disclosure (`SECURITY_CONTACT`):** Set `SECURITY_CONTACT` (e.g., `mailto:security@yourcompany.com`) to serve RFC 9116 `/.well-known/security.txt`. When unset, the endpoint returns `404 Not Found`.
 
 ### Security Model
 | Layer | Defense Mechanism | Scope |

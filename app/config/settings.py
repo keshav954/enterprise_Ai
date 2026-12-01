@@ -36,6 +36,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("RATE_LIMIT_HEAVY_PER_MIN"),
     )
     max_message_chars: int = Field(default=4000, validation_alias="MAX_MESSAGE_CHARS")
+    security_contact: str = Field(default="", validation_alias="SECURITY_CONTACT")
 
     # Database
     memory_db_path: str = Field(default="data/memory.db", validation_alias="MEMORY_DB_PATH")

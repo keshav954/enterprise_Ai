@@ -348,13 +348,26 @@ def test_security_headers_present():
     assert "geolocation=()" in res.headers.get("Permissions-Policy", "")
 
 
-def test_security_txt_endpoint():
+def test_security_txt_endpoint(monkeypatch):
     """
-    Security contact disclosure endpoint RFC 9116.
+    Security contact disclosure endpoint RFC 9116:
+    Returns 404 when SECURITY_CONTACT is unset, and 200 with configured contact when set.
     """
     test_client = TestClient(app)
-    res = test_client.get("/.well-known/security.txt")
-    assert res.status_code == 200
-    assert "Contact:" in res.text
-    assert "Expires:" in res.text
+
+    monkeypatch.setattr(settings, "security_contact", "")
+    monkeypatch.delenv("SECURITY_CONTACT", raising=False)
+    res_missing = test_client.get("/.well-known/security.txt")
+    assert res_missing.status_code == 404
+
+    monkeypatch.setattr(settings, "security_contact", "mailto:security@acme-corp.example")
+    res_email_scheme = test_client.get("/.well-known/security.txt")
+    assert res_email_scheme.status_code == 200
+    assert "Contact: mailto:security@acme-corp.example" in res_email_scheme.text
+    assert "Expires:" in res_email_scheme.text
+
+    monkeypatch.setattr(settings, "security_contact", "sec@acme-corp.example")
+    res_bare_email = test_client.get("/.well-known/security.txt")
+    assert res_bare_email.status_code == 200
+    assert "Contact: mailto:sec@acme-corp.example" in res_bare_email.text
 

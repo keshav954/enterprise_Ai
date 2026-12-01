@@ -5,7 +5,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -286,9 +286,18 @@ def dashboard():
 
 @app.get("/.well-known/security.txt", include_in_schema=False)
 def security_txt():
-    """Security contact disclosure per RFC 9116."""
+    """Security contact disclosure per RFC 9116. Returns 404 when SECURITY_CONTACT is unset."""
+    raw_contact = (settings.security_contact or os.getenv("SECURITY_CONTACT", "")).strip()
+    if not raw_contact:
+        raise HTTPException(status_code=404, detail="security.txt not configured")
+
+    if "://" not in raw_contact and not raw_contact.lower().startswith(("mailto:", "tel:")) and "@" in raw_contact:
+        contact_line = f"mailto:{raw_contact}"
+    else:
+        contact_line = raw_contact
+
     content = (
-        "Contact: mailto:security@example.com\n"
+        f"Contact: {contact_line}\n"
         "Expires: 2027-12-31T23:59:59.000Z\n"
         "Preferred-Languages: en\n"
         "Policy: Please report security vulnerabilities responsibly.\n"
