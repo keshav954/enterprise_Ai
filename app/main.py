@@ -1,5 +1,6 @@
 import logging
 import os
+import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from app.routes.chat import router as chat_router
 from app.routes.knowledge_base import router as knowledge_base_router
 from app.routes.workflows import router as workflows_router
 from app.security.guard import verify_api_key
+from app.services.gemini_service import verify_configured_model_availability
 from app.tools.company_tools import TOOLS
 
 
@@ -134,6 +136,8 @@ async def lifespan(app: FastAPI):
     is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").lower() in ("1", "true", "yes")
     if settings.env.lower() == "production" and is_fake:
         raise RuntimeError("GEMINI_FAKE test double is strictly forbidden when ENV=production.")
+
+    verify_configured_model_availability()
 
     logger.info(
         "Enterprise AI Employee API starting – %d tools registered. (env=%s)",
@@ -263,19 +267,35 @@ def home(request: Request):
     }
 
 
+def _is_authenticated_caller(request: Request) -> bool:
+    """Return True if the request presents a valid Bearer token matching configured API keys."""
+    valid_keys = settings.api_keys
+    if not valid_keys:
+        return False
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return False
+    provided_key = auth[7:].strip()
+    return any(secrets.compare_digest(provided_key, vk) for vk in valid_keys)
+
+
 @app.get("/health")
-def health_check():
-    """Health check endpoint for Docker / load-balancer probes and monitoring (auth exempt)."""
+def health_check(request: Request):
+    """Health check endpoint for Docker / load-balancer probes and monitoring (auth exempt).
+    Model name is only disclosed to authenticated callers.
+    """
     has_real_key = bool(settings.gemini_api_key or os.getenv("GEMINI_API_KEY"))
     is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").lower() in ("1", "true", "yes")
-    return {
+    payload = {
         "status": "healthy",
         "version": app.version,
-        "model": settings.gemini_model,
         "gemini_configured": has_real_key,
         "gemini_fake": is_fake,
         "auth_required": bool(settings.api_keys),
     }
+    if _is_authenticated_caller(request):
+        payload["model"] = settings.gemini_model
+    return payload
 
 
 @app.get("/dashboard")

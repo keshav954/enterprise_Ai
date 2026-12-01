@@ -371,3 +371,65 @@ def test_security_txt_endpoint(monkeypatch):
     assert res_bare_email.status_code == 200
     assert "Contact: mailto:sec@acme-corp.example" in res_bare_email.text
 
+
+def test_startup_warns_when_configured_model_missing(caplog, monkeypatch):
+    """Startup model verification logs a clear warning if GEMINI_MODEL is missing from API list."""
+    import logging
+
+    monkeypatch.setattr(settings, "gemini_model", "nonexistent-model-xyz")
+    with caplog.at_level(logging.WARNING):
+        ok = gemini_service.verify_configured_model_availability()
+    assert ok is False
+    assert any("nonexistent-model-xyz" in r.message and "not found" in r.message for r in caplog.records)
+
+
+def test_startup_succeeds_when_configured_model_present(monkeypatch):
+    """Startup model verification returns True when GEMINI_MODEL is in API model list."""
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.8-flash")
+    assert gemini_service.verify_configured_model_availability() is True
+
+
+def test_gemini_fallback_models_on_503(monkeypatch):
+    """When primary model raises 503 UNAVAILABLE, send_message falls back through GEMINI_FALLBACK_MODELS."""
+    from app.services.fake_gemini import FakeChat, FakeModels, FakeResponse
+
+    created_models = []
+
+    class Flaky503Chat(FakeChat):
+        def send_message(self, message_or_parts):
+            if self.model == "primary-503-model":
+                raise RuntimeError("503 UNAVAILABLE due to high demand")
+            return FakeResponse(text=f"Handled by fallback {self.model}")
+
+    class FlakyChats:
+        def create(self, model, history=None, config=None):
+            created_models.append(model)
+            return Flaky503Chat(model=model, history=history, config=config)
+
+    class FlakyClient:
+        def __init__(self):
+            self.chats = FlakyChats()
+            self.models = FakeModels()
+
+    monkeypatch.setattr(settings, "gemini_model", "primary-503-model")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "bad-fallback, gemini-3.5-flash-lite")
+
+    # Also fail first fallback to test comma-separated chain
+    class ChainChats(FlakyChats):
+        def create(self, model, history=None, config=None):
+            created_models.append(model)
+            chat = Flaky503Chat(model=model, history=history, config=config)
+            if model == "bad-fallback":
+                def fail(_msg):
+                    raise RuntimeError("503 UNAVAILABLE")
+                chat.send_message = fail
+            return chat
+
+    flaky_client = FlakyClient()
+    flaky_client.chats = ChainChats()
+    monkeypatch.setattr(gemini_service, "get_gemini_client", lambda: flaky_client)
+
+    res = gemini_service.send_message("hello fallback", session_id="fallback-chain-sess-01")
+    assert created_models == ["primary-503-model", "bad-fallback", "gemini-3.5-flash-lite"]
+    assert "Handled by fallback gemini-3.5-flash-lite" in res["reply"]
+

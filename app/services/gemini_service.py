@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 # Load environment variables
 load_dotenv()
 
-# Model Name
+# Default model reference (resolved dynamically from settings.gemini_model at call time)
 MODEL_NAME = settings.gemini_model
 
 # Maximum chat sessions
@@ -80,6 +80,44 @@ def get_gemini_client():
         if _gemini_client is None:
             _gemini_client = genai.Client(api_key=api_key)
         return _gemini_client
+
+
+def verify_configured_model_availability(current_settings=None, client=None) -> Optional[bool]:
+    """
+    Check at startup whether the configured GEMINI_MODEL exists in the API's model list.
+    Logs a clear warning if missing; skips silently if no API key/fake client is configured.
+    """
+    s = current_settings or settings
+    active_client = client if client is not None else get_gemini_client()
+    if active_client is None:
+        return None
+
+    target_model = (s.gemini_model or "").strip().removeprefix("models/")
+    try:
+        available = [
+            getattr(m, "name", "").strip().removeprefix("models/")
+            for m in active_client.models.list()
+            if getattr(m, "name", "")
+        ]
+    except Exception as exc:
+        logger.warning(
+            "Unable to verify configured GEMINI_MODEL '%s' against Gemini API model list: %s",
+            s.gemini_model,
+            exc,
+            extra={"request_id": "startup"},
+        )
+        return None
+
+    if target_model and target_model not in available:
+        logger.warning(
+            "⚠️ Configured GEMINI_MODEL '%s' was not found in the Gemini API's available model list. "
+            "Run `python scripts/list_models.py` to inspect valid models or update GEMINI_MODEL.",
+            s.gemini_model,
+            extra={"request_id": "startup"},
+        )
+        return False
+
+    return True
 
 
 def execute_tool_call(call) -> str:
@@ -150,6 +188,8 @@ def send_message(
                 )
             )
 
+    active_model = settings.gemini_model
+
     with _sessions_lock:
         if session_id not in sessions:
             if len(sessions) >= MAX_SESSIONS:
@@ -159,7 +199,7 @@ def send_message(
                     del session_owners[oldest]
 
             sessions[session_id] = client.chats.create(
-                model=MODEL_NAME,
+                model=active_model,
                 history=chat_history if chat_history else None,
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_PROMPT,
@@ -180,29 +220,41 @@ def send_message(
         response = chat.send_message(message)
     except Exception as e:
         error_msg = str(e)
-        if ("503" in error_msg or "UNAVAILABLE" in error_msg or "high demand" in error_msg) and not is_fake_mode() and MODEL_NAME != "gemini-3.5-flash-lite":
-            logger.warning(f"Model {MODEL_NAME} unavailable due to Google high demand (503). Falling back to gemini-3.5-flash-lite.")
-            try:
-                fallback_chat = client.chats.create(
-                    model="gemini-3.5-flash-lite",
-                    history=chat_history if chat_history else None,
-                    config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_PROMPT,
-                        tools=TOOLS,
-                    ),
+        fallback_candidates = [m for m in settings.fallback_models if m != active_model]
+        if ("503" in error_msg or "UNAVAILABLE" in error_msg or "high demand" in error_msg) and fallback_candidates:
+            fallback_succeeded = False
+            for fb_model in fallback_candidates:
+                logger.warning(
+                    "Model %s unavailable due to high demand (503). Falling back to %s.",
+                    active_model,
+                    fb_model,
                 )
-                response = fallback_chat.send_message(message)
-                with _sessions_lock:
-                    sessions[session_id] = fallback_chat
-                chat = fallback_chat
-            except Exception as fb_err:
-                logger.error(f"Fallback model also failed: {fb_err}")
+                try:
+                    fallback_chat = client.chats.create(
+                        model=fb_model,
+                        history=chat_history if chat_history else None,
+                        config=types.GenerateContentConfig(
+                            system_instruction=SYSTEM_PROMPT,
+                            tools=TOOLS,
+                        ),
+                    )
+                    response = fallback_chat.send_message(message)
+                    with _sessions_lock:
+                        sessions[session_id] = fallback_chat
+                    chat = fallback_chat
+                    fallback_succeeded = True
+                    break
+                except Exception as fb_err:
+                    logger.error("Fallback model %s also failed: %s", fb_model, fb_err)
+
+            if not fallback_succeeded:
+                suggested_fallback = fallback_candidates[0]
                 friendly_err = (
-                    f"⚠️ **Google Gemini Service Unavailable for `{MODEL_NAME}` (503)**\n\n"
+                    f"⚠️ **Google Gemini Service Unavailable for `{active_model}` (503)**\n\n"
                     "This model is currently experiencing temporary high demand spikes on Google's servers.\n\n"
                     "**How to resolve:**\n"
                     "- Please try your request again in a few moments, or\n"
-                    "- Set `GEMINI_MODEL=gemini-3.5-flash-lite` in your `.env` for immediate low-latency responses."
+                    f"- Set `GEMINI_MODEL={suggested_fallback}` in your `.env` for immediate low-latency responses."
                 )
                 return {
                     "session_id": session_id,
@@ -211,11 +263,11 @@ def send_message(
                 }
         elif "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
             friendly_err = (
-                f"⚠️ **Gemini API Quota Exceeded for `{MODEL_NAME}`**\n\n"
+                f"⚠️ **Gemini API Quota Exceeded for `{active_model}`**\n\n"
                 "Your Google Gemini API free-tier quota has been exhausted for this model.\n\n"
                 "**How to resolve:**\n"
                 "- Replace `GEMINI_API_KEY` in your `.env` file with a new key from [Google AI Studio](https://aistudio.google.com/).\n"
-                "- Or switch to an available model in `.env` (e.g. `GEMINI_MODEL=gemini-3.5-flash-lite`).\n"
+                "- Or switch to another model in `.env` (e.g. via `GEMINI_MODEL`).\n"
                 "- Then restart the application."
             )
             return {
@@ -267,7 +319,7 @@ def send_message(
                 if "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
                     friendly_err = (
                         "⚠️ **Gemini API Quota Exceeded during tool execution**\n\n"
-                        "Rate limit reached on model `" + MODEL_NAME + "`. Please update your API key in `.env`."
+                        "Rate limit reached on model `" + active_model + "`. Please update your API key in `.env`."
                     )
                     return {
                         "session_id": session_id,

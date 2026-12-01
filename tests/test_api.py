@@ -52,14 +52,27 @@ def test_static_files():
     assert "DOMContentLoaded" in response_js.text
 
 
-def test_health_endpoint():
+def test_health_endpoint(monkeypatch):
+    from app.config.settings import settings
+
+    # Unauthenticated caller must not receive model name
+    monkeypatch.setattr(settings, "app_api_key", "health-test-secret-key-123456")
     response = client.get("/health")
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "healthy"
     assert "version" in data
-    assert "model" in data
+    assert "model" not in data
     assert "gemini_configured" in data
+
+    # Authenticated caller receives model name
+    auth_response = client.get(
+        "/health",
+        headers={"Authorization": "Bearer health-test-secret-key-123456"},
+    )
+    assert auth_response.status_code == 200
+    auth_data = auth_response.json()
+    assert auth_data["model"] == settings.gemini_model
 
 
 def test_home_includes_version():

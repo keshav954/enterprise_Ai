@@ -6,6 +6,7 @@ from app.config.settings import Settings
 
 def test_settings_default_values(monkeypatch):
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_FALLBACK_MODELS", raising=False)
     monkeypatch.delenv("MEMORY_DB_PATH", raising=False)
     monkeypatch.delenv("APP_API_KEY", raising=False)
     monkeypatch.delenv("API_AUTH_TOKEN", raising=False)
@@ -20,6 +21,7 @@ def test_settings_default_values(monkeypatch):
         _env_file=None,
     )
     assert s.gemini_model == "gemini-3.8-flash"
+    assert s.fallback_models == ["gemini-3.5-flash-lite"]
     assert s.memory_db_path == "data/memory.db"
     assert s.max_message_chars == 4000
     assert s.host == "127.0.0.1"
@@ -61,4 +63,15 @@ def test_settings_allowed_origins_parsing():
     )
     origins = [o.strip() for o in s.allowed_origins.split(",") if o.strip()]
     assert origins == ["https://example.com", "https://app.example.com"]
+
+
+def test_settings_fallback_models_parsing():
+    s = Settings(
+        _env_file=None,
+        GEMINI_FALLBACK_MODELS="gemini-3.5-flash-lite, gemini-2.5-flash , ",
+    )
+    assert s.fallback_models == ["gemini-3.5-flash-lite", "gemini-2.5-flash"]
+
+    s_empty = Settings(_env_file=None, GEMINI_FALLBACK_MODELS="  ")
+    assert s_empty.fallback_models == []
 

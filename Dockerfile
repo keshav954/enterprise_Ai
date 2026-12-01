@@ -43,6 +43,8 @@ FROM python:3.13-slim AS runner
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     ENV=production \
+    GEMINI_MODEL=gemini-3.8-flash \
+    GEMINI_FALLBACK_MODELS=gemini-3.5-flash-lite \
     PATH="/opt/venv/bin:$PATH" \
     HF_HOME=/app/.cache/huggingface \
     SENTENCE_TRANSFORMERS_HOME=/app/.cache/torch/sentence_transformers \
