@@ -12,11 +12,14 @@ def test_settings_default_values(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_FAKE", raising=False)
     monkeypatch.delenv("ENV", raising=False)
+    monkeypatch.delenv("RATE_LIMIT_PER_MIN", raising=False)
+    monkeypatch.delenv("RATE_LIMIT_PER_MINUTE", raising=False)
+    monkeypatch.delenv("RATE_LIMIT_HEAVY_PER_MIN", raising=False)
 
     s = Settings(
         _env_file=None,
     )
-    assert s.gemini_model == "gemini-2.5-flash"
+    assert s.gemini_model == "gemini-3.8-flash"
     assert s.memory_db_path == "data/memory.db"
     assert s.max_message_chars == 4000
     assert s.host == "0.0.0.0"

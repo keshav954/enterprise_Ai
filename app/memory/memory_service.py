@@ -1,3 +1,4 @@
+import logging
 import os
 import shutil
 import sqlite3
@@ -5,6 +6,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.config.settings import settings
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 LEGACY_DB_PATH = Path(__file__).resolve().parent / "memory.db"
@@ -46,13 +49,24 @@ def migrate_legacy_db_if_needed(target_path: Path):
 
 def get_connection() -> sqlite3.Connection:
     """
-    Returns a new SQLite connection with auto-commit, WAL journal mode, and busy timeout.
+    Returns a new SQLite connection with busy timeout and WAL journal mode (with DELETE fallback).
     """
-    _current_db_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _current_db_path.parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
     conn = sqlite3.connect(str(_current_db_path), timeout=5.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA busy_timeout=5000;")
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+    except sqlite3.OperationalError:
+        # Fallback for Docker volume mounts or network filesystems where WAL shared memory
+        # primitives (-shm / lock files) fail with disk I/O error.
+        try:
+            conn.execute("PRAGMA journal_mode=DELETE;")
+        except Exception:
+            pass
     return conn
 
 
@@ -91,7 +105,7 @@ def init_db():
 
         # Migration check: ensure key_hash column exists on messages if table was created earlier
         cur = conn.execute("PRAGMA table_info(messages)")
-        cols = [row["name"] for row in cur.fetchall()]
+        cols = [row["name"] if isinstance(row, sqlite3.Row) else row[1] for row in cur.fetchall()]
         if "key_hash" not in cols:
             conn.execute("ALTER TABLE messages ADD COLUMN key_hash TEXT NOT NULL DEFAULT ''")
 
@@ -103,7 +117,10 @@ def init_db():
 
 
 # Initialize database on module load
-init_db()
+try:
+    init_db()
+except Exception as e:
+    logger.warning("Initial database setup deferred: %s", e)
 
 
 def save_message(session_id: str, role: str, text: str, key_hash: str = ""):

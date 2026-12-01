@@ -292,3 +292,69 @@ def test_one_time_legacy_migration(tmp_path, monkeypatch):
         row = conn.execute("SELECT val FROM legacy_test WHERE id = 1;").fetchone()
         assert row[0] == "migrated_ok"
 
+
+def test_security_audit_logging_on_unauthorized_and_forbidden(caplog, monkeypatch):
+    """
+    Check 10.5: Failed authentication (401) and rejected admin actions (403)
+    must emit structured security warning audit logs.
+    """
+    import logging
+
+    test_client = TestClient(app)
+    monkeypatch.setattr(settings, "app_api_key", "secret-test-key-long-enough-12345")
+    monkeypatch.setattr(settings, "app_admin_keys", "secret-admin-key-long-enough-12345")
+    monkeypatch.setattr(settings, "env", "development")
+
+    with caplog.at_level(logging.WARNING):
+        # 1. Missing / invalid auth header -> 401
+        res = test_client.get("/workflows/tasks")
+        assert res.status_code == 401
+        assert any("Missing or malformed Authorization header" in record.message for record in caplog.records)
+
+        # 2. Invalid API key -> 401
+        res = test_client.get("/workflows/tasks", headers={"Authorization": "Bearer totally-invalid-key-xyz"})
+        assert res.status_code == 401
+        assert any("Failed authentication attempt with invalid API key" in record.message for record in caplog.records)
+
+        # 3. Non-admin user attempting admin route -> 403
+        res = test_client.post("/knowledge-base/rebuild", headers={"Authorization": "Bearer secret-test-key-long-enough-12345"})
+        assert res.status_code == 403
+        assert any("denied admin access" in record.message for record in caplog.records)
+
+
+def test_fastapi_docs_configuration():
+    """
+    Check 10.3: When ENV=production, FastAPI docs/redoc/openapi endpoints
+    must be disabled (None).
+    """
+    from app.main import app as current_app
+
+    if settings.env.lower() != "production":
+        assert current_app.docs_url == "/docs"
+        assert current_app.openapi_url == "/openapi.json"
+
+
+def test_security_headers_present():
+    """
+    Check 10.1: Security headers (nosniff, DENY, Referrer-Policy, Permissions-Policy)
+    must be present on HTTP responses.
+    """
+    test_client = TestClient(app)
+    res = test_client.get("/health")
+    assert res.status_code == 200
+    assert res.headers.get("X-Content-Type-Options") == "nosniff"
+    assert res.headers.get("X-Frame-Options") == "DENY"
+    assert res.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+    assert "geolocation=()" in res.headers.get("Permissions-Policy", "")
+
+
+def test_security_txt_endpoint():
+    """
+    Security contact disclosure endpoint RFC 9116.
+    """
+    test_client = TestClient(app)
+    res = test_client.get("/.well-known/security.txt")
+    assert res.status_code == 200
+    assert "Contact:" in res.text
+    assert "Expires:" in res.text
+

@@ -1,15 +1,44 @@
 """
 Browser End-to-End Tests with Playwright.
 Tests:
-1. Static dashboard loads successfully.
-2. API Key Prompt modal appears, sets key into sessionStorage, and transmits Authorization header.
-3. Inert XSS rendering: script injection <img src=x onerror=alert(1)> rendered harmlessly by DOMPurify.
+1. Static dashboard loads successfully and DOMPurify sanitization.
+2. Home screen loads and calls /health, /tools, /knowledge-base/stats, /workflows/tasks, /sessions.
+3. Assistant screen loads, submits task, and calls POST /chat.
+4. Approvals screen loads and calls GET /workflows/tasks.
+5. Library screen loads and calls GET /knowledge-base/documents.
 """
+import json
+import socket
+import threading
+import time
+
 import pytest
 
 # Test only runs when playwright is available
 pytest.importorskip("playwright")
 from playwright.sync_api import sync_playwright
+
+from app.main import app
+
+
+def get_free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def live_server_url():
+    import uvicorn
+    port = get_free_port()
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    time.sleep(1.5)
+    url = f"http://127.0.0.1:{port}"
+    yield url
+    server.should_exit = True
 
 
 @pytest.fixture(scope="module")
@@ -61,3 +90,101 @@ def test_dashboard_static_html_and_dompurify(browser_context, tmp_path):
 
     page.close()
 
+
+def test_screen_1_home_loads_and_calls_endpoints(browser_context, live_server_url):
+    """
+    Screen 1 (Home): Verifies bento grid layout and endpoint calls (/health, /tools, etc.).
+    """
+    page = browser_context.new_page()
+    calls = []
+    page.on("request", lambda req: calls.append(req.url))
+
+    page.goto(f"{live_server_url}/dashboard")
+    page.wait_for_selector(".tile-hero", timeout=8000)
+
+    # Verify Home screen is active by default
+    assert "active" in (page.locator("#screen-home").get_attribute("class") or "")
+    assert page.locator(".hero-title").inner_text() == "What should we get done today?"
+
+    time.sleep(1)
+    call_str = " ".join(calls)
+    assert "/health" in call_str
+    assert "/tools" in call_str
+    assert "/knowledge-base/stats" in call_str
+    assert "/workflows/tasks" in call_str
+    assert "/sessions" in call_str
+
+    page.close()
+
+
+def test_screen_2_assistant_loads_and_calls_chat(browser_context, live_server_url):
+    """
+    Screen 2 (Assistant): Switches to assistant, submits task prompt, and verifies POST /chat.
+    """
+    page = browser_context.new_page()
+    page.goto(f"{live_server_url}/dashboard")
+    time.sleep(1)
+
+    # Switch to Assistant tab
+    page.locator("#tab-assistant").click()
+    page.wait_for_selector("#assistant-plan-card", timeout=5000)
+    assert "active" in (page.locator("#screen-assistant").get_attribute("class") or "")
+
+    # Submit task via follow-up form
+    page.locator("#assistant-followup-input").fill("What is the company leave policy?")
+    with page.expect_response(lambda res: "/chat" in res.url and res.status == 200, timeout=10000):
+        page.locator("#btn-assistant-send").click()
+
+    page.wait_for_selector(".plan-step-item", timeout=8000)
+    assert page.locator("#assistant-plan-status").inner_text() == "Completed"
+    assert len(page.locator("#assistant-result-body").inner_text()) > 0
+
+    page.close()
+
+
+def test_screen_3_approvals_loads_and_calls_workflows(browser_context, live_server_url):
+    """
+    Screen 3 (Approvals): Switches to approvals, verifies filter pills, and calls /workflows/tasks.
+    """
+    page = browser_context.new_page()
+
+    # Pre-create a workflow plan so approvals screen has items
+    page.request.post(
+        f"{live_server_url}/workflows/plan",
+        data=json.dumps({"goal": "Deploy automated infrastructure updates"}),
+        headers={"Content-Type": "application/json"}
+    )
+
+    page.goto(f"{live_server_url}/dashboard")
+    time.sleep(1)
+
+    # Switch to Approvals tab
+    with page.expect_response(lambda res: "/workflows/tasks" in res.url and res.status == 200, timeout=8000):
+        page.locator("#tab-approvals").click()
+
+    page.wait_for_selector(".approval-list-item", timeout=8000)
+    assert "active" in (page.locator("#screen-approvals").get_attribute("class") or "")
+    assert page.locator(".filter-pill").count() == 4
+    assert page.locator("#detail-task-goal").inner_text() != ""
+
+    page.close()
+
+
+def test_screen_4_library_loads_and_calls_knowledge_base(browser_context, live_server_url):
+    """
+    Screen 4 (Library): Switches to library, verifies stats & document table, and calls /knowledge-base/documents.
+    """
+    page = browser_context.new_page()
+    page.goto(f"{live_server_url}/dashboard")
+    time.sleep(1)
+
+    # Switch to Library tab
+    with page.expect_response(lambda res: "/knowledge-base/documents" in res.url and res.status == 200, timeout=8000):
+        page.locator("#tab-library").click()
+
+    page.wait_for_selector("#lib-docs-tbody tr", timeout=8000)
+    assert "active" in (page.locator("#screen-library").get_attribute("class") or "")
+    assert page.locator("#lib-docs-tbody tr").count() > 0
+    assert page.locator("#btn-lib-rebuild").is_visible()
+
+    page.close()

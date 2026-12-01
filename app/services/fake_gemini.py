@@ -66,7 +66,17 @@ class FakeChat:
 
         # Standard simulated response
         return FakeResponse(
-            text=f"[Fake Gemini Double - Model: {self.model}] Received message: {text_msg}"
+            text=(
+                f"[Fake Gemini Double - Model: {self.model}] Received message: {text_msg}\n\n"
+                "ℹ️ **Offline Test Mode (`GEMINI_FAKE=1`):**\n"
+                "The server is running with the offline test double because no active Google Gemini API key was connected.\n\n"
+                "**To activate live AI responses & tool executions:**\n"
+                "1. Open your `.env` file.\n"
+                "2. Paste your API key from [Google AI Studio](https://aistudio.google.com/):\n"
+                "   `GEMINI_API_KEY=AIzaSy...`\n"
+                "3. Set `GEMINI_FAKE=0`\n"
+                "4. Restart the server (`python run.py`)."
+            )
         )
 
 
@@ -83,6 +93,8 @@ class FakeModel:
 class FakeModels:
     def list(self):
         return [
+            FakeModel("models/gemini-3.8-flash"),
+            FakeModel("models/gemini-3.5-flash-lite"),
             FakeModel("models/gemini-2.5-flash"),
             FakeModel("models/gemini-2.5-flash-lite"),
         ]

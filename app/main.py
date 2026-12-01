@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config.settings import settings
@@ -145,10 +145,15 @@ async def lifespan(app: FastAPI):
     logger.info("Enterprise AI Employee API is shutting down.", extra={"request_id": "shutdown"})
 
 
+is_production = settings.env.lower() == "production"
+
 app = FastAPI(
     title="Enterprise AI Employee API",
     version="0.5.0",
     lifespan=lifespan,
+    docs_url=None if is_production else "/docs",
+    redoc_url=None if is_production else "/redoc",
+    openapi_url=None if is_production else "/openapi.json",
 )
 
 
@@ -173,11 +178,22 @@ async def request_id_and_logging_middleware(request: Request, call_next):
         return JSONResponse(
             status_code=500,
             content={"detail": f"An internal server error occurred. Request ID: {req_id}"},
-            headers={"X-Request-ID": req_id},
+            headers={
+                "X-Request-ID": req_id,
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+            },
         )
 
     duration_ms = round((time.time() - start_time) * 1000.0, 2)
     response.headers["X-Request-ID"] = req_id
+
+    # Security Headers (Compliance Check 10.1)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
 
     # Safe structured access log - never log Authorization headers, keys, or message bodies
     logger.info(
@@ -265,6 +281,18 @@ def health_check():
 def dashboard():
     """Serves static dashboard HTML (auth exempt, frontend prompts for API key)."""
     return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.get("/.well-known/security.txt", include_in_schema=False)
+def security_txt():
+    """Security contact disclosure per RFC 9116."""
+    content = (
+        "Contact: mailto:security@example.com\n"
+        "Expires: 2027-12-31T23:59:59.000Z\n"
+        "Preferred-Languages: en\n"
+        "Policy: Please report security vulnerabilities responsibly.\n"
+    )
+    return PlainTextResponse(content, media_type="text/plain")
 
 
 if __name__ == "__main__":
