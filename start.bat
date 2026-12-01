@@ -37,16 +37,19 @@ if not exist ".venv" (
     call .venv\Scripts\activate.bat
 )
 
-:: 4. Launch Application in Browser after short delay
+:: 4. Ensure APP_API_KEY exists in .env (generated once with secrets.token_urlsafe(32))
+python -c "from pathlib import Path; from run import ensure_env_api_key; ensure_env_api_key(Path('.env'), Path('.env.example'))"
+
+:: 5. Launch Application in Browser after short delay
 echo.
 echo [INFO] Starting Enterprise AI Employee server...
-echo [INFO] Web UI available at: http://localhost:8000
+echo [INFO] Web UI available at: http://127.0.0.1:8000
 echo.
 
-start "" cmd /c "timeout /t 3 /nobreak >nul & start http://localhost:8000"
+start "" cmd /c "timeout /t 3 /nobreak >nul & start http://127.0.0.1:8000"
 
-:: 5. Run Server
-python run.py --host 0.0.0.0 --port 8000
+:: 6. Run Server (binds to 127.0.0.1 by default; pass --host explicitly if exposing externally)
+python run.py --port 8000 %*
 if %ERRORLEVEL% neq 0 (
     echo.
     echo [ERROR] Server exited unexpectedly.

@@ -274,6 +274,7 @@ def health_check():
         "model": settings.gemini_model,
         "gemini_configured": has_real_key,
         "gemini_fake": is_fake,
+        "auth_required": bool(settings.api_keys),
     }
 
 

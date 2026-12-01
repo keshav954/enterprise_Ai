@@ -23,6 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
     pendingApprovalsCount: 0,
     sessions: [],
     isAdmin: true,
+    authRequired: false,
     theme: localStorage.getItem('enterprise_ai_theme') || 'light',
     isTaskRunning: false,
     currentSources: [],
@@ -151,8 +152,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const response = await fetch(url, finalOptions);
 
       if (response.status === 401) {
-        showToast('Authentication required (401). Please check your API key.', 'toast-error');
-        openApiKeyModal();
+        const modalAlreadyOpen = apiKeyPromptModal && !apiKeyPromptModal.classList.contains('hidden');
+        if (!modalAlreadyOpen) {
+          showToast('Authentication required (401). Please enter your API key.', 'toast-error');
+          openApiKeyModal();
+        }
         return { ok: false, status: 401, data: null };
       }
 
@@ -374,10 +378,25 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnSavePromptKey && promptApiKeyInput) {
       btnSavePromptKey.addEventListener('click', () => {
         const enteredKey = promptApiKeyInput.value.trim();
+        if (!enteredKey && state.authRequired) {
+          if (modalApiKeyError) {
+            modalApiKeyError.textContent = 'Please enter the APP_API_KEY printed in your terminal or saved in .env.';
+            modalApiKeyError.classList.remove('hidden');
+          }
+          promptApiKeyInput.focus();
+          return;
+        }
         setApiKey(enteredKey);
         closeApiKeyModal();
         showToast('API key updated successfully.', 'toast-success');
         loadDashboardData();
+      });
+
+      promptApiKeyInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          btnSavePromptKey.click();
+        }
       });
     }
 
@@ -847,6 +866,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // 1. Fetch Health Check (/health)
     const healthRes = await apiFetch('/health');
     if (healthRes.ok && healthRes.data) {
+      state.authRequired = Boolean(healthRes.data.auth_required);
       state.model = healthRes.data.model || 'Gemini';
       const isFake = Boolean(healthRes.data.gemini_fake);
       if (homeUsageModel) {
@@ -854,6 +874,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isFake) {
           homeUsageModel.setAttribute('title', 'Running in offline simulation mode (GEMINI_FAKE=1). Add GEMINI_API_KEY in .env for live Gemini AI.');
         }
+      }
+      if (state.authRequired && !state.apiKey) {
+        openApiKeyModal();
+        return;
       }
     }
 

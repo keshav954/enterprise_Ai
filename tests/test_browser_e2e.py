@@ -106,7 +106,13 @@ def test_screen_1_home_loads_and_calls_endpoints(browser_context, live_server_ur
     assert "active" in (page.locator("#screen-home").get_attribute("class") or "")
     assert page.locator(".hero-title").inner_text() == "What should we get done today?"
 
-    time.sleep(1)
+    deadline = time.time() + 5.0
+    while time.time() < deadline:
+        call_str = " ".join(calls)
+        if all(p in call_str for p in ("/health", "/tools", "/knowledge-base/stats", "/workflows/tasks", "/sessions")):
+            break
+        page.wait_for_timeout(150)
+
     call_str = " ".join(calls)
     assert "/health" in call_str
     assert "/tools" in call_str
@@ -186,5 +192,20 @@ def test_screen_4_library_loads_and_calls_knowledge_base(browser_context, live_s
     assert "active" in (page.locator("#screen-library").get_attribute("class") or "")
     assert page.locator("#lib-docs-tbody tr").count() > 0
     assert page.locator("#btn-lib-rebuild").is_visible()
+
+    page.close()
+
+
+def test_dashboard_prompts_for_api_key_on_first_load(browser_context, live_server_url, monkeypatch):
+    """When APP_API_KEY is configured, dashboard must prompt for the key on first load."""
+    from app.config.settings import settings
+
+    monkeypatch.setattr(settings, "app_api_key", "test-first-run-key-1234567890123456")
+    page = browser_context.new_page()
+    page.goto(f"{live_server_url}/dashboard")
+
+    modal = page.locator("#api-key-prompt-modal")
+    modal.wait_for(state="visible", timeout=8000)
+    assert "hidden" not in (modal.get_attribute("class") or "")
 
     page.close()

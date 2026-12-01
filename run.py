@@ -1,37 +1,137 @@
 """
 Enterprise AI Employee - Application Entrypoint
-Run locally:
+Run locally (binds to 127.0.0.1 by default):
     python run.py
-Or with custom options:
-    python run.py --host 0.0.0.0 --port 8000 --reload
+Or explicitly expose on all interfaces (requires APP_API_KEY):
+    python run.py --host 0.0.0.0 --port 8000
 """
 import argparse
+import ipaddress
+import os
+import secrets
+import shutil
+import sys
+from pathlib import Path
+from typing import Optional
 
 import uvicorn
 
-from app.config.settings import settings
+
+def is_loopback_host(host: str) -> bool:
+    """Return True if host is a loopback address (127.0.0.1, localhost, ::1, etc.)."""
+    normalized = (host or "").strip().lower()
+    if normalized in ("127.0.0.1", "localhost", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
 
 
-def main():
+def read_env_value(env_path: Path, key: str) -> str:
+    """Read a key's value from a .env file without modifying environment state."""
+    if not env_path.exists():
+        return ""
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k.strip() == key:
+            return v.strip().strip('"').strip("'")
+    return ""
+
+
+def write_env_value(env_path: Path, key: str, value: str, example_path: Optional[Path] = None) -> None:
+    """Write or update a key=value entry inside a .env file."""
+    if not env_path.exists() and example_path is not None and example_path.exists():
+        shutil.copyfile(example_path, env_path)
+
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+    updated = False
+    new_lines = []
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            k, _ = stripped.split("=", 1)
+            if k.strip() == key:
+                new_lines.append(f"{key}={value}")
+                updated = True
+                continue
+        new_lines.append(raw_line)
+
+    if not updated:
+        new_lines.append(f"{key}={value}")
+
+    env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+
+def has_configured_api_key(env_path: Path = Path(".env")) -> bool:
+    """Return True if APP_API_KEY or API_AUTH_TOKEN is configured in env or .env."""
+    if os.environ.get("APP_API_KEY", "").strip() or os.environ.get("API_AUTH_TOKEN", "").strip():
+        return True
+    if read_env_value(env_path, "APP_API_KEY") or read_env_value(env_path, "API_AUTH_TOKEN"):
+        return True
+    return False
+
+
+def ensure_env_api_key(
+    env_path: Path = Path(".env"),
+    example_path: Optional[Path] = Path(".env.example"),
+) -> Optional[str]:
+    """
+    If .env has no APP_API_KEY (and none is set in process env), generate one using
+    secrets.token_urlsafe(32), write it to .env, print it once, and return it.
+    Returns None if a key was already configured.
+    """
+    if not env_path.exists() and example_path is not None and example_path.exists():
+        shutil.copyfile(example_path, env_path)
+
+    if has_configured_api_key(env_path):
+        return None
+
+    generated_key = secrets.token_urlsafe(32)
+    write_env_value(env_path, "APP_API_KEY", generated_key, example_path=example_path)
+    os.environ["APP_API_KEY"] = generated_key
+
+    print("=" * 60)
+    print("  GENERATED NEW APP_API_KEY (saved to .env)")
+    print(f"  APP_API_KEY={generated_key}")
+    print("  Save this key now — you will need it to sign in to the dashboard.")
+    print("=" * 60)
+    return generated_key
+
+
+def validate_bind_host(host: str, env_path: Path = Path(".env")) -> None:
+    """Refuse to bind on a non-loopback host unless an API key is configured."""
+    if not is_loopback_host(host) and not has_configured_api_key(env_path):
+        raise RuntimeError(
+            f"Refusing to bind to non-loopback host '{host}' without an API key configured. "
+            "Set APP_API_KEY in .env or environment before exposing the server externally."
+        )
+
+
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    """Parse CLI arguments. Defaults host to 127.0.0.1 unless --host is passed explicitly."""
     parser = argparse.ArgumentParser(
         description="Enterprise AI Employee Server",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
         "--host",
-        default=settings.host,
-        help="Network interface to bind to",
+        default="127.0.0.1",
+        help="Network interface to bind to (pass --host 0.0.0.0 explicitly to expose externally)",
     )
     parser.add_argument(
         "--port",
         type=int,
-        default=settings.port,
+        default=int(os.getenv("PORT", "8000")),
         help="Port to listen on",
     )
     parser.add_argument(
         "--reload",
         action="store_true",
-        default=settings.debug,
+        default=os.getenv("DEBUG", "").lower() in ("1", "true", "yes"),
         help="Enable auto-reload on code changes (development)",
     )
     parser.add_argument(
@@ -40,8 +140,26 @@ def main():
         default=1,
         help="Number of worker processes. Default is 1 for safe in-memory sessions, ChromaDB, and SQLite.",
     )
+    return parser.parse_args(argv)
 
-    args = parser.parse_args()
+
+def main(argv: Optional[list[str]] = None):
+    args = parse_args(argv)
+    env_path = Path(".env")
+    example_path = Path(".env.example")
+
+    # Refuse non-loopback bind if no API key is configured
+    try:
+        validate_bind_host(args.host, env_path=env_path)
+    except RuntimeError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+    # On safe loopback startup, auto-generate APP_API_KEY if .env has none
+    ensure_env_api_key(env_path=env_path, example_path=example_path)
+
+    # Import settings after .env is prepared so Settings reads the newly generated key
+    from app.config.settings import settings
 
     print("=" * 60)
     print("  Enterprise AI Employee API & Dashboard")
@@ -62,4 +180,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

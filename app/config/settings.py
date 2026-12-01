@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     max_sessions: int = Field(default=100, validation_alias="MAX_SESSIONS")
 
     # Deployment settings
-    host: str = Field(default="0.0.0.0", validation_alias="HOST")
+    host: str = Field(default="127.0.0.1", validation_alias="HOST")
     port: int = Field(default=8000, validation_alias="PORT")
     debug: bool = Field(default=False, validation_alias="DEBUG")
     env: str = Field(default="development", validation_alias="ENV")

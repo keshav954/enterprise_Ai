@@ -22,7 +22,7 @@ def test_settings_default_values(monkeypatch):
     assert s.gemini_model == "gemini-3.8-flash"
     assert s.memory_db_path == "data/memory.db"
     assert s.max_message_chars == 4000
-    assert s.host == "0.0.0.0"
+    assert s.host == "127.0.0.1"
     assert s.port == 8000
     assert s.api_keys == []
     assert s.effective_rate_limit == 30
