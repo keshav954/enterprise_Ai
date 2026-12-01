@@ -56,6 +56,7 @@ The platform is organized into 4 dedicated screens accessible from the top navig
 - Audit details: Goal summary, proposed file modifications, caller identity, and timestamps.
 
 ### Screen 4: Knowledge Library (RAG)
+- Starts empty by default so only your organization's documents are indexed. (Set `SEED_SAMPLE_DATA=1` in `.env` if you want to load the demo documents and datasets from `samples/`.)
 - Manage the enterprise documents that inform the AI employee.
 - Supported file types: `.md`, `.txt`, `.pdf`, `.docx`, `.csv` (up to 5 MB per file).
 - Drop new company documents into `knowledge_base/` or upload via the Library UI.

@@ -6,10 +6,15 @@ Features:
 - Document comparison
 - Strict grounding with explicit "unsupported/not found" answers
 """
-from typing import Any, Dict
+import os
+import shutil
+from pathlib import Path
+from typing import Any, Dict, Optional
 
+from app.config.settings import settings
 from app.rag.document_loader import (
     KNOWLEDGE_BASE_DIR,
+    PROJECT_ROOT,
     build_documents,
 )
 from app.rag.vector_store import (
@@ -128,4 +133,51 @@ def knowledge_base_stats() -> Dict[str, Any]:
         "chunks": len(documents),
         "chunks_count": len(documents),
         "sources": sources,
+    }
+
+
+def seed_sample_data(
+    samples_dir: Optional[Path] = None,
+    kb_dir: Optional[Path] = None,
+    workspace_dir: Optional[Path] = None,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """
+    Copy sample documents and datasets from samples/ into knowledge_base/ and workspace/
+    only when SEED_SAMPLE_DATA=1 (or force=True). Does not overwrite existing files.
+    """
+    enabled = force or settings.seed_sample_data or os.getenv("SEED_SAMPLE_DATA", "").lower() in ("1", "true", "yes")
+    if not enabled:
+        return {"seeded": False, "knowledge_base_copied": 0, "workspace_copied": 0}
+
+    src_root = samples_dir or (PROJECT_ROOT / "samples")
+    target_kb = kb_dir or KNOWLEDGE_BASE_DIR
+    target_ws = workspace_dir or (PROJECT_ROOT / "workspace")
+
+    kb_copied = 0
+    src_kb = src_root / "knowledge_base"
+    if src_kb.exists():
+        target_kb.mkdir(parents=True, exist_ok=True)
+        for item in sorted(src_kb.iterdir()):
+            if item.is_file() and not item.name.startswith("."):
+                dest = target_kb / item.name
+                if not dest.exists():
+                    shutil.copy2(item, dest)
+                    kb_copied += 1
+
+    ws_copied = 0
+    src_ws = src_root / "workspace"
+    if src_ws.exists():
+        target_ws.mkdir(parents=True, exist_ok=True)
+        for item in sorted(src_ws.iterdir()):
+            if item.is_file() and not item.name.startswith("."):
+                dest = target_ws / item.name
+                if not dest.exists():
+                    shutil.copy2(item, dest)
+                    ws_copied += 1
+
+    return {
+        "seeded": True,
+        "knowledge_base_copied": kb_copied,
+        "workspace_copied": ws_copied,
     }

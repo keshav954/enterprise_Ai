@@ -188,9 +188,10 @@ def test_screen_4_library_loads_and_calls_knowledge_base(browser_context, live_s
     with page.expect_response(lambda res: "/knowledge-base/documents" in res.url and res.status == 200, timeout=8000):
         page.locator("#tab-library").click()
 
-    page.wait_for_selector("#lib-docs-tbody tr", timeout=8000)
+    page.wait_for_selector("#lib-empty-state", timeout=8000)
     assert "active" in (page.locator("#screen-library").get_attribute("class") or "")
-    assert page.locator("#lib-docs-tbody tr").count() > 0
+    assert "Your library is empty" in page.locator("#lib-empty-state").inner_text()
+    assert page.locator("#btn-lib-empty-upload").is_visible()
     assert page.locator("#btn-lib-rebuild").is_visible()
 
     page.close()

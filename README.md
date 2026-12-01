@@ -122,6 +122,7 @@ pip install -r requirements.txt
 # Configure environment variables
 cp .env.example .env
 # Open .env and set GEMINI_API_KEY=your_key_here
+# Optional: set SEED_SAMPLE_DATA=1 to copy demo docs & CSVs from samples/ on startup
 ```
 
 ### 2. Run the Application

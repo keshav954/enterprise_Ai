@@ -67,6 +67,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const homeKbDocCount = document.getElementById('home-kb-doc-count');
   const homeKbChunkCount = document.getElementById('home-kb-chunk-count');
   const homeKbStatus = document.getElementById('home-kb-status');
+  const homeKbEmpty = document.getElementById('home-kb-empty');
+  const btnHomeUploadFirst = document.getElementById('btn-home-upload-first');
   const homeActivityList = document.getElementById('home-activity-list');
   const homeActivityCount = document.getElementById('home-activity-count');
   const homeUsageModel = document.getElementById('home-usage-model');
@@ -465,6 +467,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (btnHomeViewLibrary) {
       btnHomeViewLibrary.addEventListener('click', () => showScreen('library'));
+    }
+
+    if (btnHomeUploadFirst) {
+      btnHomeUploadFirst.addEventListener('click', () => showScreen('library'));
     }
   }
 
@@ -904,7 +910,22 @@ document.addEventListener('DOMContentLoaded', () => {
         const progress = Math.min(docs * 20, circumference);
         homeKbRing.style.strokeDashoffset = String(circumference - progress);
       }
-      if (homeKbStatus) homeKbStatus.textContent = 'Synced';
+      if (homeKbStatus) {
+        if (docs === 0) {
+          homeKbStatus.textContent = 'Empty — Upload a document';
+          homeKbStatus.className = 'metric-value subtext';
+        } else {
+          homeKbStatus.textContent = 'Synced';
+          homeKbStatus.className = 'metric-value success';
+        }
+      }
+      if (homeKbEmpty) {
+        if (docs === 0) {
+          homeKbEmpty.classList.remove('hidden');
+        } else {
+          homeKbEmpty.classList.add('hidden');
+        }
+      }
     }
 
     // 4. Fetch Workflows (/workflows/tasks)
@@ -1455,9 +1476,21 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!docs || docs.length === 0) {
       libDocsTbody.innerHTML = `
         <tr>
-          <td colspan="4" class="empty-table-cell">No documents found in knowledge base.</td>
+          <td colspan="4" class="empty-table-cell">
+            <div class="library-empty-state" id="lib-empty-state">
+              <p class="empty-state-title">Your library is empty</p>
+              <p class="subtext">Upload your first document (.md, .txt, .pdf, .docx, or .csv) above to enable grounded answers and citations.</p>
+              <button type="button" class="btn-primary-sm" id="btn-lib-empty-upload">Upload First Document</button>
+            </div>
+          </td>
         </tr>
       `;
+      const btnEmptyUpload = document.getElementById('btn-lib-empty-upload');
+      if (btnEmptyUpload) {
+        btnEmptyUpload.addEventListener('click', () => {
+          if (libFileInput) libFileInput.click();
+        });
+      }
       return;
     }
 

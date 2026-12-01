@@ -52,6 +52,11 @@ def build_vector_index() -> Dict[str, Any]:
     """
     documents = build_documents()
     if not documents:
+        client = get_chroma_client()
+        try:
+            client.delete_collection(COLLECTION_NAME)
+        except Exception:
+            pass
         return {
             "status": "error",
             "message": "Knowledge base is empty.",
@@ -116,6 +121,8 @@ def search_vector_store(query: str, top_k: int = TOP_K) -> List[Dict[str, Any]]:
     if collection.count() == 0:
         build_vector_index()
         collection = get_collection()
+        if collection.count() == 0:
+            return []
 
     model = get_embedding_model()
     query_embedding = model.encode([query.strip()]).tolist()

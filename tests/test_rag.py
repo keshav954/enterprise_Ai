@@ -41,7 +41,7 @@ def test_split_text_overlapping():
         assert len(c) <= 1200
 
 
-def test_build_documents_and_stats():
+def test_build_documents_and_stats(seed_kb_samples):
     docs = build_documents()
     assert isinstance(docs, list)
     assert len(docs) > 0
@@ -61,14 +61,14 @@ def test_search_knowledge_base_empty_query():
     assert "Please provide a search query" in res
 
 
-def test_compare_documents():
+def test_compare_documents(seed_kb_samples):
     res = compare_documents("company_handbook.md", "product_restocking_guide.md")
     assert "Document Comparison" in res
     assert "company_handbook.md" in res
     assert "product_restocking_guide.md" in res
 
 
-def test_vector_store_with_mock_embedding(monkeypatch, tmp_path):
+def test_vector_store_with_mock_embedding(monkeypatch, tmp_path, seed_kb_samples):
     """
     RAG indexing and semantic search executes in milliseconds using mock embedding model.
     """

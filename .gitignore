@@ -52,13 +52,13 @@ htmlcov/
 reports/report_*.md
 reports/charts/*.html
 
-# Test-generated files in knowledge base
-knowledge_base/test_policy_doc.md
+# User/seeded documents in knowledge base (empty by default; samples live in samples/knowledge_base/)
+knowledge_base/*
+!knowledge_base/.gitkeep
 
 # Per-user workspace isolation folders
 workspace/*
 !workspace/.gitkeep
-!workspace/operations_tasks.csv
 
 # Security audit report
 AUDIT.md

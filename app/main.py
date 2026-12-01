@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config.settings import settings
+from app.rag.rag_service import seed_sample_data
 from app.routes.analytics import router as analytics_router
 from app.routes.chat import router as chat_router
 from app.routes.knowledge_base import router as knowledge_base_router
@@ -138,6 +139,14 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("GEMINI_FAKE test double is strictly forbidden when ENV=production.")
 
     verify_configured_model_availability()
+    seed_result = seed_sample_data()
+    if seed_result.get("seeded"):
+        logger.info(
+            "Seeded sample data (kb_files=%d, workspace_files=%d).",
+            seed_result["knowledge_base_copied"],
+            seed_result["workspace_copied"],
+            extra={"request_id": "startup"},
+        )
 
     logger.info(
         "Enterprise AI Employee API starting – %d tools registered. (env=%s)",

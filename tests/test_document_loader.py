@@ -63,7 +63,7 @@ def test_extract_pdf_and_docx_graceful_failures(tmp_path):
     assert text == ""
 
 
-def test_build_documents_reads_knowledge_base():
+def test_build_documents_reads_knowledge_base(seed_kb_samples):
     docs = build_documents()
     assert isinstance(docs, list)
     assert len(docs) > 0

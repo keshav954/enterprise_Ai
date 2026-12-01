@@ -198,7 +198,7 @@ def test_data_tools_charts_and_reports():
     assert "Report successfully generated" in rep_res
 
 
-def test_rag_service_full_mocked(monkeypatch, tmp_path):
+def test_rag_service_full_mocked(monkeypatch, tmp_path, seed_kb_samples):
     from app.security.guard import set_current_admin
 
     set_current_admin(True)
