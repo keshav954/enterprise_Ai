@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Enterprise AI Employee — Atlas</title>
+  <title>Enterprise AI Employee</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%232447E6'/><path d='M10 20 L16 8 L22 20 Z' fill='none' stroke='white' stroke-width='2.5'/></svg>">
   
   <!-- Google Fonts: Sora, Inter, JetBrains Mono -->
@@ -17,7 +17,7 @@
   <!-- Critical Inline Styles to prevent SVG expansion / FOUC -->
   <style>
     svg { max-width: 100%; }
-    .atlas-logo { width: 28px !important; height: 28px !important; max-width: 28px !important; max-height: 28px !important; flex-shrink: 0; }
+    .brand-logo { width: 28px !important; height: 28px !important; max-width: 28px !important; max-height: 28px !important; flex-shrink: 0; }
     .stat-ring-svg { width: 110px !important; height: 110px !important; max-width: 110px !important; max-height: 110px !important; }
     .icon-search { width: 20px !important; height: 20px !important; max-width: 20px !important; }
     .icon-theme { width: 24px !important; height: 24px !important; max-width: 24px !important; }
@@ -25,7 +25,7 @@
     .btn-arrow, .icon-plan, .icon-refresh { width: 16px !important; height: 16px !important; max-width: 16px !important; }
   </style>
 
-  <!-- Atlas Stylesheet (with relative fallback for file:// protocol) -->
+  <!-- Main Stylesheet (with relative fallback for file:// protocol) -->
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -42,20 +42,20 @@
       });
     }
   </script>
-  <div class="atlas-app">
+  <div class="app-shell">
     <!-- Top Bar Navigation -->
-    <header class="atlas-topbar" role="banner">
+    <header class="app-topbar" role="banner">
       <div class="topbar-left">
-        <a href="#home" class="atlas-brand" id="brand-link" aria-label="Atlas Home">
-          <svg class="atlas-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="width:28px; height:28px; max-width:28px; max-height:28px; flex-shrink:0;">
+        <a href="#home" class="app-brand" id="brand-link" aria-label="Enterprise AI Employee Home">
+          <svg class="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="width:28px; height:28px; max-width:28px; max-height:28px; flex-shrink:0;">
             <rect width="28" height="28" rx="8" fill="currentColor" fill-opacity="0.12" />
             <circle cx="14" cy="14" r="8" stroke="currentColor" stroke-width="2.5" />
             <circle cx="14" cy="14" r="3" fill="currentColor" />
           </svg>
-          <span class="atlas-wordmark">Atlas</span>
+          <span class="brand-wordmark">Enterprise AI</span>
         </a>
 
-        <nav class="atlas-nav" role="navigation" aria-label="Main Navigation">
+        <nav class="app-nav" role="navigation" aria-label="Main Navigation">
           <button type="button" class="nav-pill active" id="tab-home" data-screen="home">
             <span>Home</span>
           </button>
@@ -106,7 +106,7 @@
     </header>
 
     <!-- Main Screens Container -->
-    <main class="atlas-viewport" id="atlas-viewport">
+    <main class="app-viewport" id="app-viewport">
       
       <!-- SCREEN 1: HOME -->
       <section class="screen-view active" id="screen-home" aria-label="Home Overview">
@@ -383,7 +383,7 @@
                 <div class="detail-section">
                   <h4 class="section-title">Draft Plan & Proposed Steps</h4>
                   <div class="table-container" id="detail-steps-table-wrap">
-                    <table class="atlas-table" id="detail-steps-table">
+                    <table class="data-table" id="detail-steps-table">
                       <thead>
                         <tr>
                           <th>#</th>
@@ -494,7 +494,7 @@
             </div>
 
             <div class="table-container">
-              <table class="atlas-table" id="lib-docs-table">
+              <table class="data-table" id="lib-docs-table">
                 <thead>
                   <tr>
                     <th>Filename</th>

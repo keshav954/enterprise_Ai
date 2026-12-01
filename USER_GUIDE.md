@@ -26,12 +26,12 @@ Access the dashboard at **http://localhost:8000**.
 
 ---
 
-## 2. Platform Navigation (The 4 Atlas Screens)
+## 2. Platform Navigation (The 4 Workspace Screens)
 
 The platform is organized into 4 dedicated screens accessible from the top navigation bar:
 
 ```
-[ Atlas ]   [ Home ]   [ Assistant ]   [ Approvals (0) ]   [ Library ]
+[ Enterprise AI ]   [ Home ]   [ Assistant ]   [ Approvals (0) ]   [ Library ]
 ```
 
 ### Screen 1: Home Dashboard

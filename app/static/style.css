@@ -1,5 +1,5 @@
 /* =============================================================================
-   Atlas Design System - Enterprise AI Employee
+   Design System - Enterprise AI Employee
    Colors:
      --bg: #EEF1F6, --surface: #FFFFFF, --rule: #DCE2EC, --ink: #0B1B33
      --muted: #5A6679, --accent: #2447E6, --success: #0B7A52, --attention: #E8590C
@@ -127,7 +127,7 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 /* Main Layout Shell */
-.atlas-app {
+.app-shell {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
@@ -135,7 +135,7 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 /* Top Bar Navigation */
-.atlas-topbar {
+.app-topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -155,7 +155,7 @@ h1, h2, h3, h4, h5, h6 {
   gap: 28px;
 }
 
-.atlas-brand {
+.app-brand {
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -164,23 +164,24 @@ h1, h2, h3, h4, h5, h6 {
   min-height: 44px;
 }
 
-.atlas-logo {
+.brand-logo {
   width: 28px;
   height: 28px;
   color: var(--accent);
   flex-shrink: 0;
 }
 
-.atlas-wordmark {
+.brand-wordmark {
   font-family: var(--font-heading);
   font-weight: 700;
-  font-size: 1.25rem;
+  font-size: 1.1rem;
   letter-spacing: -0.02em;
   color: var(--ink);
+  white-space: nowrap;
 }
 
 /* Navigation Pill Tabs */
-.atlas-nav {
+.app-nav {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -386,7 +387,7 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 /* Viewport & Screen Controller */
-.atlas-viewport {
+.app-viewport {
   flex: 1;
   max-width: 1360px;
   width: 100%;
@@ -1463,14 +1464,14 @@ h1, h2, h3, h4, h5, h6 {
   border-radius: var(--card-radius);
 }
 
-.atlas-table {
+.data-table {
   width: 100%;
   border-collapse: collapse;
   text-align: left;
   font-size: 0.88rem;
 }
 
-.atlas-table th {
+.data-table th {
   background-color: var(--surface-alt);
   padding: 12px 16px;
   font-weight: 600;
@@ -1478,13 +1479,13 @@ h1, h2, h3, h4, h5, h6 {
   border-bottom: 1px solid var(--rule);
 }
 
-.atlas-table td {
+.data-table td {
   padding: 14px 16px;
   border-bottom: 1px solid var(--rule);
   color: var(--ink);
 }
 
-.atlas-table tr:last-child td {
+.data-table tr:last-child td {
   border-bottom: none;
 }
 
@@ -1936,12 +1937,12 @@ h1, h2, h3, h4, h5, h6 {
    Under 900px the grid becomes one column and the tabs a bottom bar.
    ============================================================================= */
 @media (max-width: 900px) {
-  .atlas-topbar {
+  .app-topbar {
     padding: 0 16px;
     height: 60px;
   }
 
-  .atlas-nav {
+  .app-nav {
     position: fixed;
     bottom: 0;
     left: 0;
@@ -1969,7 +1970,7 @@ h1, h2, h3, h4, h5, h6 {
     display: none;
   }
 
-  .atlas-viewport {
+  .app-viewport {
     padding: 18px 16px 88px;
   }
 

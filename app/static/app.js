@@ -1,5 +1,5 @@
 /**
- * Enterprise AI Employee — Atlas UI Controller
+ * Enterprise AI Employee — UI Controller
  * Architecture:
  * - Dashboard first, assistant on demand
  * - Token stored in sessionStorage only; display only last 4 chars
@@ -23,7 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
     pendingApprovalsCount: 0,
     sessions: [],
     isAdmin: true,
-    theme: localStorage.getItem('atlas_theme') || 'light',
+    theme: localStorage.getItem('enterprise_ai_theme') || 'light',
     isTaskRunning: false,
     currentSources: [],
     currentFiles: []
@@ -235,10 +235,10 @@ document.addEventListener('DOMContentLoaded', () => {
       loadDashboardData();
     } else if (screenId === 'assistant') {
       updateAssistantSessionDisplay();
-    } else if (screenId === 'approvals' && typeof window.AtlasApprovals?.refresh === 'function') {
-      window.AtlasApprovals.refresh();
-    } else if (screenId === 'library' && typeof window.AtlasLibrary?.refresh === 'function') {
-      window.AtlasLibrary.refresh();
+    } else if (screenId === 'approvals' && typeof window.ApprovalsController?.refresh === 'function') {
+      window.ApprovalsController.refresh();
+    } else if (screenId === 'library' && typeof window.LibraryController?.refresh === 'function') {
+      window.LibraryController.refresh();
     }
   }
 
@@ -247,10 +247,10 @@ document.addEventListener('DOMContentLoaded', () => {
     state.theme = theme;
     if (theme === 'dark') {
       document.documentElement.setAttribute('data-theme', 'dark');
-      localStorage.setItem('atlas_theme', 'dark');
+      localStorage.setItem('enterprise_ai_theme', 'dark');
     } else {
       document.documentElement.removeAttribute('data-theme');
-      localStorage.setItem('atlas_theme', 'light');
+      localStorage.setItem('enterprise_ai_theme', 'light');
     }
   }
 
@@ -1569,8 +1569,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // Export Atlas UI and Assistant interfaces for other modules
-  window.AtlasUI = {
+  // Export UI and Assistant interfaces for other modules
+  window.AppUI = {
     state,
     apiFetch,
     showScreen,
@@ -1580,7 +1580,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setApiKey
   };
 
-  window.AtlasAssistant = {
+  window.AssistantController = {
     submitPrompt: executeAssistantTask,
     loadSession: (sessId) => {
       state.sessionId = sessId;
@@ -1588,7 +1588,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   };
 
-  window.AtlasApprovals = {
+  window.ApprovalsController = {
     refresh: refreshApprovals,
     selectTask: (taskId) => {
       selectedWorkflowId = taskId;
@@ -1596,7 +1596,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   };
 
-  window.AtlasLibrary = {
+  window.LibraryController = {
     refresh: refreshLibrary,
     checkAdmin: checkAdminStatus,
     rebuild: triggerIndexRebuild
