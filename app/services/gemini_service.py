@@ -3,9 +3,9 @@ Gemini Service for Enterprise AI Employee.
 
 Architecture & Concurrency:
 - Runs in a single worker process (`--workers 1 --threads 4`).
-- Single-worker design is required because in-memory chat session objects (`sessions`),
-  ChromaDB's PersistentClient, and SQLite cannot be safely shared across multiple
-  concurrent OS processes without corruption or lock contention.
+- Single-worker design is required because in-memory chat session objects (`sessions`)
+  and SQLite stores cannot be safely shared across multiple concurrent OS processes
+  without lock contention.
 - In-memory session objects and ownership are protected across threads with `_sessions_lock`.
 - Gemini client is lazy-loaded on demand (app starts fast without crashing when unconfigured).
 - Supports `GEMINI_FAKE=1` test double for offline testing (strictly refused in production).

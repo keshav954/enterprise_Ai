@@ -38,8 +38,8 @@ def setup_test_env(monkeypatch, tmp_path):
 
 def test_import_time_fast():
     """
-    Importing app.main should be fast and lightweight because chromadb
-    and sentence_transformers are imported lazily.
+    Importing app.main should be fast and lightweight because
+    sentence_transformers is imported lazily.
     """
     # Test that importing vector_store does not load sentence_transformers at module level
     import app.rag.vector_store as vs

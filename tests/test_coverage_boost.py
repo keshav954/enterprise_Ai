@@ -204,7 +204,7 @@ def test_rag_service_full_mocked(monkeypatch, tmp_path, seed_kb_samples):
     set_current_admin(True)
     mock_model = MockEmbeddingModel()
     monkeypatch.setattr(vector_store, "get_embedding_model", lambda: mock_model)
-    monkeypatch.setattr(vector_store, "CHROMA_DIR", tmp_path / "chroma")
+    monkeypatch.setattr(vector_store, "VECTOR_STORE_DIR", tmp_path / "vectors")
 
     # Rebuild knowledge base
     rebuild_res = rebuild_knowledge_base()

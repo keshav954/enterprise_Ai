@@ -28,7 +28,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 ┌──────▼──────┐         ┌──────▼──────┐         ┌──────▼──────┐        ┌──────▼──────┐
 │  KNOWLEDGE  │         │  AI DATA    │         │  WORKFLOW   │        │  WORKSPACE  │
 │  BASE (RAG) │         │  ANALYST    │         │  ENGINE     │        │  & CODE     │
-│ • ChromaDB  │         │ • Pandas    │         │ • Approval  │        │ • Files CRUD│
+│ • SQLite Vec│         │ • Pandas    │         │ • Approval  │        │ • Files CRUD│
 │ • MiniLM-L6 │         │ • NumPy     │         │ • Safe Test │        │ • Regex/Tree│
 │ • PDF/DOCX/ │         │ • Plotly    │         │   Runner    │        │ • AST/Read  │
 │   CSV/MD/TXT│         │ • HTML/MD   │         │ • Pytest TB │        │ • Sandbox   │
@@ -37,7 +37,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 
 ### 1. Universal Document Intelligence (RAG)
 - **Multi-Format Ingestion:** Ingests `.md`, `.txt`, `.pdf` (page-by-page via `pypdf`), `.docx` (via `python-docx`), and `.csv` (tabular data).
-- **Grounded Semantic Retrieval:** Embeds chunks via `SentenceTransformers (all-MiniLM-L6-v2)` and indexes into **ChromaDB**.
+- **Grounded Semantic Retrieval:** Embeds chunks via `SentenceTransformers (all-MiniLM-L6-v2)` and indexes into a persistent **SQLite + NumPy** vector store.
 - **Audit-Ready Citations:** Every retrieved fact returns explicit source references, page numbers, and similarity confidence scores. Hallucination guardrail states *"not documented"* when evidence is lacking.
 - **Document Comparison:** Built-in `compare_documents` tool detects discrepancies and overlaps between policies.
 
@@ -79,8 +79,8 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 
 ### 5. Reliability, Startup Performance & Tool Safety
 - **Lazy Initialization:** App starts in milliseconds even without a `GEMINI_API_KEY` configured. `GET /health` reports `gemini_configured=false`; `/chat` returns HTTP 503 Service Unavailable with a clear resolution message.
-- **Fast Startup (Lazy Vector Store & PyTorch):** `sentence_transformers` and `chromadb` imports are lazy-loaded on first vector query, reducing `app.main` import time from >14s to <1s.
-- **Single-Worker Thread Concurrency:** Server runs with `--workers 1 --threads 4`. Single-process execution prevents ChromaDB embedded database and SQLite file locking conflicts, while in-memory session handles are synchronized using threading locks.
+- **Fast Startup (Lazy Embedding & PyTorch):** `sentence_transformers` imports are lazy-loaded on first vector query, reducing `app.main` import time from >14s to <1s.
+- **Single-Worker Thread Concurrency:** Server runs with `--workers 1 --threads 4`. Single-process execution prevents SQLite write lock contention, while in-memory session handles are synchronized using threading locks.
 - **Persistent SQLite with WAL Mode:** `MEMORY_DB_PATH` defaults to `data/memory.db` (persistent Docker volume). Configured with `PRAGMA journal_mode=WAL` and `PRAGMA busy_timeout=5000` with automatic one-time migration from legacy paths.
 - **Tool Safety Caps & Traversal Guards:** File reads/writes capped at 1 MB. Tool output returned to the LLM truncated to 20,000 characters. All workspace, search, and code tools strictly reject absolute paths, traversal (`..`), and symlink escapes.
 - **Offline Test Double (`GEMINI_FAKE=1`):** Scriptable test double for zero-latency, quota-free CI and integration testing. Strictly forbidden in production (`ENV=production` refuses to start if `GEMINI_FAKE=1`).

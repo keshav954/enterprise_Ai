@@ -138,7 +138,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         "--workers",
         type=int,
         default=1,
-        help="Number of worker processes. Default is 1 for safe in-memory sessions, ChromaDB, and SQLite.",
+        help="Number of worker processes. Default is 1 for safe in-memory sessions and SQLite stores.",
     )
     return parser.parse_args(argv)
 

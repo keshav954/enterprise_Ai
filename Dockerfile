@@ -66,7 +66,7 @@ COPY --from=builder --chown=appuser:appgroup /build/.cache /app/.cache
 COPY --chown=appuser:appgroup . .
 
 # Ensure runtime state directories exist with correct non-root permissions
-RUN mkdir -p /app/workspace /app/data /app/data/chroma /app/knowledge_base /app/reports /app/reports/charts && \
+RUN mkdir -p /app/workspace /app/data /app/data/vectors /app/knowledge_base /app/reports /app/reports/charts && \
     chown -R appuser:appgroup /app/workspace /app/data /app/knowledge_base /app/reports /app/.cache
 
 # Drop root privileges and switch to non-root appuser
@@ -78,7 +78,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
 
-# Production gunicorn entrypoint (1 worker, 4 threads for SQLite & ChromaDB concurrency safety)
+# Production gunicorn entrypoint (1 worker, 4 threads for SQLite & in-memory session concurrency safety)
 CMD ["python", "-m", "gunicorn", "app.main:app", \
      "--worker-class", "uvicorn.workers.UvicornWorker", \
      "--workers", "1", \

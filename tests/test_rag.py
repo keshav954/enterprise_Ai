@@ -75,9 +75,9 @@ def test_vector_store_with_mock_embedding(monkeypatch, tmp_path, seed_kb_samples
     mock_model = MockEmbeddingModel()
     monkeypatch.setattr(vector_store, "get_embedding_model", lambda: mock_model)
 
-    # Use temporary chroma directory
-    test_chroma = tmp_path / "chroma"
-    monkeypatch.setattr(vector_store, "CHROMA_DIR", test_chroma)
+    # Use temporary vector store directory
+    test_vectors = tmp_path / "vectors"
+    monkeypatch.setattr(vector_store, "VECTOR_STORE_DIR", test_vectors)
 
     build_res = vector_store.build_vector_index()
     assert build_res["status"] == "success"

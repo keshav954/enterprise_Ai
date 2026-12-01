@@ -23,10 +23,10 @@ def _isolate_test_environment(monkeypatch, tmp_path):
     memory_service.set_db_path(db_file)
     monkeypatch.setattr(settings, "memory_db_path", str(db_file))
 
-    # 2. ChromaDB isolation
-    test_chroma = tmp_path / "data" / "chroma"
-    test_chroma.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr("app.rag.vector_store.CHROMA_DIR", test_chroma)
+    # 2. Vector store isolation
+    test_vectors = tmp_path / "data" / "vectors"
+    test_vectors.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("app.rag.vector_store.VECTOR_STORE_DIR", test_vectors)
 
     # 3. Workspace isolation
     test_workspace = tmp_path / "workspace"
