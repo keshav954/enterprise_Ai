@@ -23,13 +23,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# Install CPU-only torch first to avoid downloading multi-gigabyte CUDA binaries
+# Install production dependencies strictly from requirements.lock (CPU-only PyTorch)
+COPY requirements.lock .
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir torch==2.15.0 --extra-index-url https://download.pytorch.org/whl/cpu
-
-# Install production dependencies (no pytest / dev packages)
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+    pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.lock && \
+    pip check
 
 # Pre-download SentenceTransformer embedding model into builder cache
 ENV HF_HOME=/build/.cache/huggingface
