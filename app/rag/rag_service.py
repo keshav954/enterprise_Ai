@@ -55,7 +55,7 @@ def search_knowledge_base(query: str) -> str:
         page_info = f" | Page {res['page']}" if res.get("page") else ""
         file_type = f" | Type: {res['file_type']}" if res.get("file_type") else ""
         dist = res.get("distance", 0.0)
-        confidence = max(0, min(100, int((1.0 - (dist / 1.7)) * 100)))
+        confidence = max(0, min(100, int((1.0 - dist) * 100)))
 
         output.append(
             f"**[Citation {number}]** `{source}`{page_info}{file_type} "

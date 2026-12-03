@@ -9,10 +9,11 @@ import sqlite3
 import threading
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from app.config.settings import settings
 from app.rag.document_loader import build_documents
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -21,7 +22,7 @@ COLLECTION_NAME = "enterprise_ai_knowledge"
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 
 TOP_K = 5
-MAX_DISTANCE = 1.7
+MAX_DISTANCE = 0.85
 
 _store_lock = threading.Lock()
 
@@ -125,10 +126,16 @@ def build_vector_index() -> Dict[str, Any]:
     }
 
 
-def search_vector_store(query: str, top_k: int = TOP_K) -> List[Dict[str, Any]]:
+def search_vector_store(
+    query: str,
+    top_k: int = TOP_K,
+    max_distance: Optional[float] = None,
+) -> List[Dict[str, Any]]:
     """Search the knowledge base using cosine similarity with citations."""
     if not query or not query.strip():
         return []
+
+    cutoff = settings.kb_max_distance if max_distance is None else max_distance
 
     if _vector_count() == 0:
         build_res = build_vector_index()
@@ -165,7 +172,7 @@ def search_vector_store(query: str, top_k: int = TOP_K) -> List[Dict[str, Any]]:
     output: List[Dict[str, Any]] = []
     for idx in ranked_indices:
         distance = float(distances[idx])
-        if distance > MAX_DISTANCE:
+        if distance > cutoff:
             continue
         doc_text, source, filename, file_type, page, chunk_id, _ = rows[idx]
         output.append({

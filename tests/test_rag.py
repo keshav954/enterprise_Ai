@@ -13,12 +13,18 @@ from app.rag.rag_service import compare_documents, knowledge_base_stats, search_
 
 
 class MockEmbeddingModel:
-    """Fast deterministic embedding double for CI."""
+    """Fast deterministic embedding double for CI (distinguishes off-topic queries)."""
     def encode(self, texts: List[str], show_progress_bar: bool = False):
-        count = len(texts)
-        # Return dummy 384-dimensional normalized vectors
-        vecs = np.full((count, 384), 0.05, dtype=np.float32)
-        return vecs
+        vecs = []
+        for text in texts:
+            vec = np.zeros(384, dtype=np.float32)
+            lower = text.lower()
+            if "france" in lower or "capital" in lower or "chocolate cake" in lower:
+                vec[1] = 1.0
+            else:
+                vec[0] = 1.0
+            vecs.append(vec)
+        return np.vstack(vecs)
 
 
 def test_split_text_empty():
@@ -91,12 +97,44 @@ def test_vector_store_with_mock_embedding(monkeypatch, tmp_path, seed_kb_samples
     assert "text" in results[0]
 
 
+def test_relevance_cutoff_filters_irrelevant_queries(monkeypatch, tmp_path, seed_kb_samples):
+    """Relevant queries return matches; irrelevant queries exceed KB_MAX_DISTANCE and return no results."""
+    from app.config.settings import settings
+
+    assert settings.kb_max_distance == 0.85
+    mock_model = MockEmbeddingModel()
+    monkeypatch.setattr(vector_store, "get_embedding_model", lambda: mock_model)
+    monkeypatch.setattr(vector_store, "VECTOR_STORE_DIR", tmp_path / "vectors")
+
+    vector_store.build_vector_index()
+
+    rel_results = vector_store.search_vector_store("company leave policy", top_k=3)
+    assert len(rel_results) > 0
+
+    irrel_results = vector_store.search_vector_store("What is the capital of France?", top_k=3)
+    assert irrel_results == []
+
+    reply = search_knowledge_base("What is the capital of France?")
+    assert "No relevant information found" in reply
+
+
 @pytest.mark.slow
-def test_real_embedding_model_search():
+def test_real_embedding_model_search(monkeypatch, tmp_path, seed_kb_samples):
     """
     Integration test using the real SentenceTransformer model (marked slow).
+    Verifies real semantic distances pass relevant queries and reject off-topic queries.
     """
+    monkeypatch.setattr(vector_store, "VECTOR_STORE_DIR", tmp_path / "vectors_real")
     model = vector_store.get_embedding_model()
     embeddings = model.encode(["test text"], show_progress_bar=False)
     assert len(embeddings) == 1
     assert len(embeddings[0]) == 384
+
+    vector_store.build_vector_index()
+    rel = vector_store.search_vector_store("How do we handle product restocking and reorder thresholds?", top_k=3)
+    assert len(rel) > 0
+
+    irrel = vector_store.search_vector_store("What is the capital of France?", top_k=3)
+    assert irrel == []
+    reply = search_knowledge_base("What is the capital of France?")
+    assert "No relevant information found" in reply

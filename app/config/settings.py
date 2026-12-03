@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     max_message_chars: int = Field(default=4000, validation_alias="MAX_MESSAGE_CHARS")
     security_contact: str = Field(default="", validation_alias="SECURITY_CONTACT")
     seed_sample_data: bool = Field(default=False, validation_alias="SEED_SAMPLE_DATA")
+    kb_max_distance: float = Field(default=0.85, validation_alias="KB_MAX_DISTANCE")
 
     # Database
     memory_db_path: str = Field(default="data/memory.db", validation_alias="MEMORY_DB_PATH")
