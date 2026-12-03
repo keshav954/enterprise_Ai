@@ -232,6 +232,26 @@ python scripts/smoke_test.py --base-url http://localhost:8000 --api-key <key>
 
 ---
 
+## 📦 Updating dependencies
+
+Minor and patch updates are grouped into a single weekly Dependabot PR (no auto-merge); major version upgrades are ignored by Dependabot and must be tested in a manual PR. Whenever `requirements.txt` changes, regenerate `requirements.lock` and re-verify:
+
+```bash
+# 1. Regenerate universal lockfile (preserving CPU-only PyTorch)
+uv pip compile requirements.txt --universal --python-version 3.13 --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -o requirements.lock
+
+# 2. Install exact locked packages locally
+pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.lock
+pip check
+
+# 3. Run security audit, linter, and tests
+python scripts/check_pip_audit.py
+ruff check .
+GEMINI_FAKE=1 ENV=development pytest -m "not slow" --cov=app --cov-fail-under=80
+```
+
+---
+
 ## 📄 License
 
 This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.

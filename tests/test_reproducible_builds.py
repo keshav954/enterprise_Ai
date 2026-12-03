@@ -56,6 +56,14 @@ def test_dependabot_and_ci_pip_audit_configured():
     dep_text = dependabot.read_text(encoding="utf-8")
     assert 'package-ecosystem: "pip"' in dep_text
     assert 'package-ecosystem: "github-actions"' in dep_text
+    assert "minor-and-patch:" in dep_text
+    assert '- "minor"' in dep_text
+    assert '- "patch"' in dep_text
+    assert "version-update:semver-major" in dep_text
+
+    readme_text = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "## 📦 Updating dependencies" in readme_text
+    assert "uv pip compile requirements.txt" in readme_text
 
     ci_text = ci_yml.read_text(encoding="utf-8")
     assert "check_pip_audit.py" in ci_text or "pip-audit" in ci_text
