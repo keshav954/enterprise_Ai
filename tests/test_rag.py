@@ -138,3 +138,56 @@ def test_real_embedding_model_search(monkeypatch, tmp_path, seed_kb_samples):
     assert irrel == []
     reply = search_knowledge_base("What is the capital of France?")
     assert "No relevant information found" in reply
+
+
+def test_startup_background_rebuild_and_legacy_chroma_migration(monkeypatch, tmp_path, caplog, seed_kb_samples):
+    """
+    Old install with data/chroma/ and KB documents but no data/vectors/ triggers a
+    single clear log line and rebuilds data/vectors/vectors.sqlite3 in the background.
+    """
+    import logging
+    import time
+
+    mock_model = MockEmbeddingModel()
+    monkeypatch.setattr(vector_store, "get_embedding_model", lambda: mock_model)
+
+    legacy_chroma = tmp_path / "old_install" / "data" / "chroma"
+    legacy_chroma.mkdir(parents=True, exist_ok=True)
+    (legacy_chroma / "chroma.sqlite3").write_text("legacy", encoding="utf-8")
+
+    new_vectors = tmp_path / "old_install" / "data" / "vectors"
+    assert not new_vectors.exists()
+
+    monkeypatch.setattr(vector_store, "LEGACY_CHROMA_DIR", legacy_chroma)
+    monkeypatch.setattr(vector_store, "VECTOR_STORE_DIR", new_vectors)
+
+    with caplog.at_level(logging.INFO):
+        thread = vector_store.startup_vector_index_check()
+
+    assert thread is not None
+    thread.join(timeout=5)
+
+    assert (new_vectors / "vectors.sqlite3").exists()
+    assert vector_store.vector_store_stats()["total_vectors"] > 0
+
+    rebuild_logs = [r.message for r in caplog.records if "rebuilding index in background" in r.message or "migrating" in r.message or "data/chroma" in r.message]
+    assert len(rebuild_logs) == 1
+
+    # Retrieval works immediately on the migrated vector index
+    results = vector_store.search_vector_store("company leave policy", top_k=2)
+    assert len(results) > 0
+
+    # Calling again when index is already populated must be a no-op
+    caplog.clear()
+    second_thread = vector_store.startup_vector_index_check()
+    assert second_thread is None
+    assert not any("rebuilding" in r.message for r in caplog.records)
+    time.sleep(0.01)
+
+
+def test_startup_check_noop_when_kb_empty(monkeypatch, tmp_path):
+    """When the knowledge base is empty, startup self-test does not build a vector DB."""
+    empty_vectors = tmp_path / "empty_vectors"
+    monkeypatch.setattr(vector_store, "VECTOR_STORE_DIR", empty_vectors)
+    assert vector_store.startup_vector_index_check() is None
+    assert not (empty_vectors / "vectors.sqlite3").exists()
