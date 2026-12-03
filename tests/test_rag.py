@@ -13,12 +13,18 @@ from app.rag.rag_service import compare_documents, knowledge_base_stats, search_
 
 
 class MockEmbeddingModel:
-    """Fast deterministic embedding double for CI."""
+    """Fast deterministic embedding double for CI (distinguishes off-topic queries)."""
     def encode(self, texts: List[str], show_progress_bar: bool = False):
-        count = len(texts)
-        # Return dummy 384-dimensional normalized vectors
-        vecs = np.full((count, 384), 0.05, dtype=np.float32)
-        return vecs
+        vecs = []
+        for text in texts:
+            vec = np.zeros(384, dtype=np.float32)
+            lower = text.lower()
+            if "france" in lower or "capital" in lower or "chocolate cake" in lower:
+                vec[1] = 1.0
+            else:
+                vec[0] = 1.0
+            vecs.append(vec)
+        return np.vstack(vecs)
 
 
 def test_split_text_empty():
@@ -91,12 +97,97 @@ def test_vector_store_with_mock_embedding(monkeypatch, tmp_path, seed_kb_samples
     assert "text" in results[0]
 
 
+def test_relevance_cutoff_filters_irrelevant_queries(monkeypatch, tmp_path, seed_kb_samples):
+    """Relevant queries return matches; irrelevant queries exceed KB_MAX_DISTANCE and return no results."""
+    from app.config.settings import settings
+
+    assert settings.kb_max_distance == 0.85
+    mock_model = MockEmbeddingModel()
+    monkeypatch.setattr(vector_store, "get_embedding_model", lambda: mock_model)
+    monkeypatch.setattr(vector_store, "VECTOR_STORE_DIR", tmp_path / "vectors")
+
+    vector_store.build_vector_index()
+
+    rel_results = vector_store.search_vector_store("company leave policy", top_k=3)
+    assert len(rel_results) > 0
+
+    irrel_results = vector_store.search_vector_store("What is the capital of France?", top_k=3)
+    assert irrel_results == []
+
+    reply = search_knowledge_base("What is the capital of France?")
+    assert "No relevant information found" in reply
+
+
 @pytest.mark.slow
-def test_real_embedding_model_search():
+def test_real_embedding_model_search(monkeypatch, tmp_path, seed_kb_samples):
     """
     Integration test using the real SentenceTransformer model (marked slow).
+    Verifies real semantic distances pass relevant queries and reject off-topic queries.
     """
+    monkeypatch.setattr(vector_store, "VECTOR_STORE_DIR", tmp_path / "vectors_real")
     model = vector_store.get_embedding_model()
     embeddings = model.encode(["test text"], show_progress_bar=False)
     assert len(embeddings) == 1
     assert len(embeddings[0]) == 384
+
+    vector_store.build_vector_index()
+    rel = vector_store.search_vector_store("How do we handle product restocking and reorder thresholds?", top_k=3)
+    assert len(rel) > 0
+
+    irrel = vector_store.search_vector_store("What is the capital of France?", top_k=3)
+    assert irrel == []
+    reply = search_knowledge_base("What is the capital of France?")
+    assert "No relevant information found" in reply
+
+
+def test_startup_background_rebuild_and_legacy_chroma_migration(monkeypatch, tmp_path, caplog, seed_kb_samples):
+    """
+    Old install with data/chroma/ and KB documents but no data/vectors/ triggers a
+    single clear log line and rebuilds data/vectors/vectors.sqlite3 in the background.
+    """
+    import logging
+    import time
+
+    mock_model = MockEmbeddingModel()
+    monkeypatch.setattr(vector_store, "get_embedding_model", lambda: mock_model)
+
+    legacy_chroma = tmp_path / "old_install" / "data" / "chroma"
+    legacy_chroma.mkdir(parents=True, exist_ok=True)
+    (legacy_chroma / "chroma.sqlite3").write_text("legacy", encoding="utf-8")
+
+    new_vectors = tmp_path / "old_install" / "data" / "vectors"
+    assert not new_vectors.exists()
+
+    monkeypatch.setattr(vector_store, "LEGACY_CHROMA_DIR", legacy_chroma)
+    monkeypatch.setattr(vector_store, "VECTOR_STORE_DIR", new_vectors)
+
+    with caplog.at_level(logging.INFO):
+        thread = vector_store.startup_vector_index_check()
+
+    assert thread is not None
+    thread.join(timeout=5)
+
+    assert (new_vectors / "vectors.sqlite3").exists()
+    assert vector_store.vector_store_stats()["total_vectors"] > 0
+
+    rebuild_logs = [r.message for r in caplog.records if "rebuilding index in background" in r.message or "migrating" in r.message or "data/chroma" in r.message]
+    assert len(rebuild_logs) == 1
+
+    # Retrieval works immediately on the migrated vector index
+    results = vector_store.search_vector_store("company leave policy", top_k=2)
+    assert len(results) > 0
+
+    # Calling again when index is already populated must be a no-op
+    caplog.clear()
+    second_thread = vector_store.startup_vector_index_check()
+    assert second_thread is None
+    assert not any("rebuilding" in r.message for r in caplog.records)
+    time.sleep(0.01)
+
+
+def test_startup_check_noop_when_kb_empty(monkeypatch, tmp_path):
+    """When the knowledge base is empty, startup self-test does not build a vector DB."""
+    empty_vectors = tmp_path / "empty_vectors"
+    monkeypatch.setattr(vector_store, "VECTOR_STORE_DIR", empty_vectors)
+    assert vector_store.startup_vector_index_check() is None
+    assert not (empty_vectors / "vectors.sqlite3").exists()

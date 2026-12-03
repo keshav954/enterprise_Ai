@@ -45,14 +45,34 @@ def test_requirements_and_lockfile_strictly_pinned():
 def test_dependabot_and_ci_pip_audit_configured():
     dependabot = PROJECT_ROOT / ".github" / "dependabot.yml"
     ci_yml = PROJECT_ROOT / ".github" / "workflows" / "ci.yml"
+    dockerfile = PROJECT_ROOT / "Dockerfile"
+    req_lines = _parse_pinned_lines(PROJECT_ROOT / "requirements.txt")
+    lock_text = (PROJECT_ROOT / "requirements.lock").read_text(encoding="utf-8")
+
+    for req_entry in req_lines:
+        assert req_entry in lock_text, f"{req_entry} missing from requirements.lock"
 
     assert dependabot.exists()
     dep_text = dependabot.read_text(encoding="utf-8")
     assert 'package-ecosystem: "pip"' in dep_text
     assert 'package-ecosystem: "github-actions"' in dep_text
+    assert "minor-and-patch:" in dep_text
+    assert '- "minor"' in dep_text
+    assert '- "patch"' in dep_text
+    assert "version-update:semver-major" in dep_text
+
+    readme_text = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "## 📦 Updating dependencies" in readme_text
+    assert "uv pip compile requirements.txt" in readme_text
 
     ci_text = ci_yml.read_text(encoding="utf-8")
     assert "check_pip_audit.py" in ci_text or "pip-audit" in ci_text
+    assert "git diff --exit-code requirements.lock" in ci_text
+    assert "pip check" in ci_text
+
+    df_text = dockerfile.read_text(encoding="utf-8")
+    assert "-r requirements.lock" in df_text
+    assert "download.pytorch.org/whl/cpu" in df_text
 
 
 def test_check_pip_audit_filters_by_severity(monkeypatch, tmp_path):

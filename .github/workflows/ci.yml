@@ -30,6 +30,12 @@ jobs:
         run: |
           ruff check .
 
+      - name: Verify requirements.lock is up to date
+        run: |
+          pip install uv
+          uv pip compile requirements.txt --universal --python-version 3.13 --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -o requirements.lock
+          git diff --exit-code requirements.lock
+
       - name: Dependency vulnerability audit (fail on high/critical)
         run: |
           python scripts/check_pip_audit.py
@@ -65,6 +71,10 @@ jobs:
           context: .
           load: true
           tags: enterprise-ai-employee:ci
+
+      - name: Verify installed packages inside Docker image (pip check)
+        run: |
+          docker run --rm enterprise-ai-employee:ci python -m pip check
 
       - name: Run container and execute smoke test
         run: |

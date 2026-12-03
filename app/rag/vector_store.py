@@ -5,23 +5,29 @@ Uses:
 - NumPy for fast vectorized cosine similarity search
 - SentenceTransformers for local embeddings (lazy-loaded on first query/rebuild)
 """
+import logging
 import sqlite3
 import threading
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from app.rag.document_loader import build_documents
+from app.config.settings import settings
+from app.rag import document_loader
+from app.rag.document_loader import SUPPORTED_EXTENSIONS, build_documents
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 VECTOR_STORE_DIR = PROJECT_ROOT / "data" / "vectors"
+LEGACY_CHROMA_DIR = PROJECT_ROOT / "data" / "chroma"
 COLLECTION_NAME = "enterprise_ai_knowledge"
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 
 TOP_K = 5
-MAX_DISTANCE = 1.7
+MAX_DISTANCE = 0.85
 
 _store_lock = threading.Lock()
 
@@ -56,6 +62,9 @@ def _connect() -> sqlite3.Connection:
 
 
 def _vector_count() -> int:
+    db_path = VECTOR_STORE_DIR / "vectors.sqlite3"
+    if not db_path.exists():
+        return 0
     conn = _connect()
     try:
         row = conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()
@@ -125,10 +134,16 @@ def build_vector_index() -> Dict[str, Any]:
     }
 
 
-def search_vector_store(query: str, top_k: int = TOP_K) -> List[Dict[str, Any]]:
+def search_vector_store(
+    query: str,
+    top_k: int = TOP_K,
+    max_distance: Optional[float] = None,
+) -> List[Dict[str, Any]]:
     """Search the knowledge base using cosine similarity with citations."""
     if not query or not query.strip():
         return []
+
+    cutoff = settings.kb_max_distance if max_distance is None else max_distance
 
     if _vector_count() == 0:
         build_res = build_vector_index()
@@ -165,7 +180,7 @@ def search_vector_store(query: str, top_k: int = TOP_K) -> List[Dict[str, Any]]:
     output: List[Dict[str, Any]] = []
     for idx in ranked_indices:
         distance = float(distances[idx])
-        if distance > MAX_DISTANCE:
+        if distance > cutoff:
             continue
         doc_text, source, filename, file_type, page, chunk_id, _ = rows[idx]
         output.append({
@@ -189,3 +204,53 @@ def vector_store_stats() -> Dict[str, Any]:
         "embedding_model": EMBEDDING_MODEL,
         "storage_directory": str(VECTOR_STORE_DIR),
     }
+
+
+def startup_vector_index_check() -> Optional[threading.Thread]:
+    """
+    Startup self-test: if the knowledge base has documents but the vector index is empty
+    (including installs migrating from legacy data/chroma/), rebuild it in the background.
+    Logs one clear line and returns the background Thread if started, else None.
+    """
+    kb_dir = document_loader.KNOWLEDGE_BASE_DIR
+    if not kb_dir.exists():
+        return None
+
+    doc_files = [
+        p for p in kb_dir.rglob("*")
+        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+    ]
+    if not doc_files or _vector_count() > 0:
+        return None
+
+    if LEGACY_CHROMA_DIR.exists():
+        logger.info(
+            "Knowledge base has %d document(s) and vector index is empty "
+            "(legacy data/chroma detected; rebuilding index into data/vectors in background).",
+            len(doc_files),
+            extra={"request_id": "startup"},
+        )
+    else:
+        logger.info(
+            "Knowledge base has %d document(s) and vector index is empty; rebuilding index in background.",
+            len(doc_files),
+            extra={"request_id": "startup"},
+        )
+
+    def _rebuild_in_background() -> None:
+        try:
+            build_vector_index()
+        except Exception as exc:
+            logger.warning(
+                "Background knowledge base rebuild failed: %s",
+                exc,
+                extra={"request_id": "startup"},
+            )
+
+    thread = threading.Thread(
+        target=_rebuild_in_background,
+        name="kb-background-rebuild",
+        daemon=True,
+    )
+    thread.start()
+    return thread

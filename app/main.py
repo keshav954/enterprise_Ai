@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config.settings import settings
 from app.rag.rag_service import seed_sample_data
+from app.rag.vector_store import startup_vector_index_check
 from app.routes.analytics import router as analytics_router
 from app.routes.chat import router as chat_router
 from app.routes.knowledge_base import router as knowledge_base_router
@@ -147,6 +148,8 @@ async def lifespan(app: FastAPI):
             seed_result["workspace_copied"],
             extra={"request_id": "startup"},
         )
+
+    startup_vector_index_check()
 
     logger.info(
         "Enterprise AI Employee API starting – %d tools registered. (env=%s)",
