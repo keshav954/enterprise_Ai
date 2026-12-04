@@ -1,6 +1,6 @@
 # Enterprise AI Employee: Multidomain Agentic AI Platform
 
-[![CI Pipeline](https://github.com/keshav-sudo/Enterprise-AI-Employee/actions/workflows/ci.yml/badge.svg)](https://github.com/keshav-sudo/Enterprise-AI-Employee/actions/workflows/ci.yml)
+[![CI Pipeline](https://github.com/keshav954/enterprise_Ai/actions/workflows/ci.yml/badge.svg)](https://github.com/keshav954/enterprise_Ai/actions/workflows/ci.yml)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.165+-009688.svg?logo=fastapi)](https://fastapi.tiangolo.com)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13+-3776AB.svg?logo=python)](https://python.org)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg?logo=docker)](https://docker.com)
@@ -8,7 +8,7 @@
 
 A production-ready, multidomain agentic AI platform that serves as a general-purpose **AI Employee**. Equipped with **RAG semantic intelligence**, **persistent SQLite memory**, **deterministic data analytics**, and a **human-in-the-loop workflow engine**, it executes knowledge work reliably across business, education, HR, and software engineering domains.
 
-👉 **[Customer User Guide](USER_GUIDE.md)** • **[Production Deployment](infra/DEPLOY.md)** • **[Security Audit](AUDIT.md)**
+👉 **[Customer User Guide](USER_GUIDE.md)** • **[Production Deployment](infra/DEPLOY.md)**
 
 ---
 
@@ -99,7 +99,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 | **Code Intelligence** | 4 | `read_multiple_workspace_files`, `read_workspace_lines`, `replace_text_in_file`, `list_python_files` |
 | **Knowledge Base (RAG)** | 3 | `search_knowledge_base`, `rebuild_knowledge_base`, `compare_documents` |
 | **AI Data Analyst** | 5 | `analyze_csv_file`, `analyze_excel_file`, `calculate_data_summary`, `create_data_chart`, `generate_analysis_report` |
-| **Workflow & Verification** | 7 | `create_task_plan`, `get_task_status`, `request_task_approval`, `approve_task_step`, `verify_task_result`, `run_project_tests`, `summarize_test_failures` |
+| **Workflow & Verification** | 6 | `create_task_plan`, `get_task_status`, `request_task_approval`, `verify_task_result`, `run_project_tests`, `summarize_test_failures` |
 
 ---
 
@@ -113,11 +113,14 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 
 ```bash
 # Clone the repository
-git clone https://github.com/keshav-sudo/Enterprise-AI-Employee.git
-cd Enterprise-AI-Employee
+git clone https://github.com/keshav954/enterprise_Ai.git
+cd enterprise_Ai
 
 # Install dependencies
 pip install -r requirements.txt
+
+# Or launch with one click (Linux/macOS: make executable first)
+chmod +x start.sh && ./start.sh
 
 # Configure environment variables
 cp .env.example .env
@@ -151,7 +154,7 @@ Open your browser to:
 | `GET` | `/chat/{session_id}/history` | Retrieve full message thread for session |
 | `DELETE` | `/chat/{session_id}` | Clear and reset a chat session |
 | `GET` | `/sessions` | List all active and stored session IDs |
-| `GET` | `/tools` | List all 38 registered tools and schema descriptions |
+| `GET` | `/tools` | List all 37 registered tools and schema descriptions |
 
 ### Knowledge Base & RAG Management
 | Method | Endpoint | Description |
@@ -221,7 +224,7 @@ python scripts/smoke_test.py --base-url http://localhost:8000 --api-key your_sec
 
 ## 🧪 Testing & Verification
 
-The project includes **167 automated tests** with **80%+ statement coverage**, including unit tests, security hardening checks, concurrency load tests, Playwright browser end-to-end tests, and container smoke tests:
+The project includes **175+ automated tests** with **80%+ statement coverage**, including unit tests, security hardening checks, concurrency load tests, Playwright browser end-to-end tests, and container smoke tests:
 
 ```bash
 # Run the complete test suite

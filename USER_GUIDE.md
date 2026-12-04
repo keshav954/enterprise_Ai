@@ -18,7 +18,15 @@ The launcher automatically:
 
 ### Option B: Docker Production Launch
 
+First create `.env`, set a strong 32+ char `APP_API_KEY`, and on Linux hosts ensure writable bind-mount ownership for container `UID 10001`:
+
 ```bash
+cp .env.example .env
+# Edit .env and set a strong APP_API_KEY (and GEMINI_API_KEY if ready)
+mkdir -p data workspace knowledge_base reports
+# On Linux hosts:
+sudo chown -R 10001:10001 data workspace knowledge_base reports
+
 docker compose up -d --build
 ```
 
@@ -38,7 +46,7 @@ The platform is organized into 4 dedicated screens accessible from the top navig
 - **Goal Bar:** Enter any business goal or question, or click quick-start chips (e.g. *Analyze monthly_sales.csv*, *Summarize handbook policies*).
 - **Knowledge Base Bento:** Displays active document counts, semantic chunk counts, and vector index synchronization status.
 - **Approvals Tile:** Shows pending workflow human-approval gates requiring authorization.
-- **Usage Metrics:** Displays the active foundation model (`gemini-3.8-flash`), registered tools (38 total), and server status.
+- **Usage Metrics:** Displays the active foundation model (`gemini-3.8-flash`), registered tools (37 total), and server status.
 - **Recent Activity:** Instant 1-click access to resume previous task sessions.
 
 ### Screen 2: Autonomous Assistant

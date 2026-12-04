@@ -34,16 +34,19 @@ fi
 # 4. Ensure APP_API_KEY exists in .env (generated once with secrets.token_urlsafe(32))
 python3 -c "from pathlib import Path; from run import ensure_env_api_key; ensure_env_api_key(Path('.env'), Path('.env.example'))"
 
-# 5. Open browser
+# 5. Resolve effective port from CLI args or .env/environment cleanly
+APP_PORT=$(python3 -c "import sys; from run import parse_args; print(parse_args(sys.argv[1:]).port)" "$@")
+
+# 6. Open browser
 (
     sleep 3
     if command -v xdg-open &> /dev/null; then
-        xdg-open "http://127.0.0.1:8000"
+        xdg-open "http://127.0.0.1:${APP_PORT}"
     elif command -v open &> /dev/null; then
-        open "http://127.0.0.1:8000"
+        open "http://127.0.0.1:${APP_PORT}"
     fi
 ) &
 
-# 6. Start Server (binds to 127.0.0.1 by default; pass --host explicitly if exposing externally)
-echo "[INFO] Starting Enterprise AI Employee server on http://127.0.0.1:8000 ..."
-python3 run.py --port 8000 "$@"
+# 7. Start Server (binds to 127.0.0.1 by default; pass --host/--port explicitly or configure in .env)
+echo "[INFO] Starting Enterprise AI Employee server on http://127.0.0.1:${APP_PORT} ..."
+python3 run.py "$@"

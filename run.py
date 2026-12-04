@@ -37,8 +37,14 @@ def read_env_value(env_path: Path, key: str) -> str:
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        if k.strip() == key:
-            return v.strip().strip('"').strip("'")
+        if k.strip() != key:
+            continue
+        val = v.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            return val[1:-1]
+        if "#" in val:
+            val = val.split("#", 1)[0].strip()
+        return val.strip('"').strip("'")
     return ""
 
 
@@ -112,9 +118,15 @@ def validate_bind_host(host: str, env_path: Path = Path(".env")) -> None:
 
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
-    """Parse CLI arguments. Defaults host to 127.0.0.1 unless --host is passed explicitly."""
+    """Parse CLI arguments. Defaults host to HOST env/.env (127.0.0.1 fallback) unless --host is passed."""
     env_path = Path(".env")
-    default_port = int(os.getenv("PORT") or read_env_value(env_path, "PORT") or "8000")
+    # Honor explicit HOST in .env (guarded by validate_bind_host), while ignoring ambient HOST env vars
+    default_host = read_env_value(env_path, "HOST") or "127.0.0.1"
+    raw_port = os.getenv("PORT") or read_env_value(env_path, "PORT") or "8000"
+    try:
+        default_port = int(raw_port)
+    except ValueError:
+        default_port = 8000
     default_debug = (os.getenv("DEBUG") or read_env_value(env_path, "DEBUG")).lower() in ("1", "true", "yes")
 
     parser = argparse.ArgumentParser(
@@ -123,7 +135,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--host",
-        default="127.0.0.1",
+        default=default_host,
         help="Network interface to bind to (pass --host 0.0.0.0 explicitly to expose externally)",
     )
     parser.add_argument(

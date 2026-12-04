@@ -1,1 +1,1 @@
-web: gunicorn app.main:app --worker-class uvicorn.workers.UvicornWorker --workers 1 --bind 0.0.0.0:${PORT:-8000} --forwarded-allow-ips "*" --timeout 120 --access-logfile - --error-logfile -
+web: gunicorn app.main:app --worker-class uvicorn.workers.UvicornWorker --workers 1 --bind 0.0.0.0:${PORT:-8000} --forwarded-allow-ips "${FORWARDED_ALLOW_IPS:-127.0.0.1}" --timeout 120 --access-logfile - --error-logfile -

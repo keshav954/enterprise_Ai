@@ -1,10 +1,15 @@
 import os
 import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 from google import genai
 
-from app.config.settings import is_configured_gemini_key, settings
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.config.settings import is_configured_gemini_key, settings  # noqa: E402
 
 # Load .env file
 load_dotenv()

@@ -6,6 +6,8 @@ services:
     region: oregon
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
+    # Note: Dockerfile runs as non-root UID 10001 (appuser). Ensure the Render persistent disk
+    # mount at /app/data allows UID 10001 write access (or adjust mount permissions at boot).
     disk:
       name: enterprise-ai-data
       mountPath: /app/data

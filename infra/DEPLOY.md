@@ -66,7 +66,7 @@ sudo chown -R ubuntu:ubuntu /opt/enterprise-ai
 cd /opt/enterprise-ai
 
 # Clone the repository
-git clone https://github.com/keshav-sudo/Enterprise-AI-Employee.git .
+git clone https://github.com/keshav954/enterprise_Ai.git .
 git checkout main
 
 # Configure production environment variables
@@ -180,10 +180,11 @@ git log --oneline -n 5
 git checkout <previous-commit-hash>
 docker compose up -d --build
 ```
-To restore database from backup:
+To restore database from backup created by `scripts/backup_db.py`:
 ```bash
 docker compose stop
-cp /opt/backups/<timestamp>/memory.db /opt/enterprise-ai/data/memory.db
+cp /opt/enterprise-ai/data/backups/memory_<timestamp>.db /opt/enterprise-ai/data/memory.db
+sudo chown 10001:10001 /opt/enterprise-ai/data/memory.db
 docker compose start
 ```
 
