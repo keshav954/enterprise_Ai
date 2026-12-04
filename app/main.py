@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -135,7 +136,7 @@ async def lifespan(app: FastAPI):
     if settings.env.strip().lower() == "production" and is_fake:
         raise RuntimeError("GEMINI_FAKE test double is strictly forbidden when ENV=production.")
 
-    verify_configured_model_availability()
+    await run_in_threadpool(verify_configured_model_availability)
     seed_result = seed_sample_data()
     if seed_result.get("seeded"):
         logger.info(
@@ -283,7 +284,7 @@ def _get_authenticated_key(request: Request) -> str | None:
     if not valid_keys:
         return None
     auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
+    if len(auth) < 7 or auth[:7].lower() != "bearer ":
         return None
     provided_key = auth[7:].strip()
     for vk in valid_keys:

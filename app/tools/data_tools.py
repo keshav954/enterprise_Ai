@@ -72,14 +72,24 @@ def _resolve_data_path(filename: str) -> Optional[Path]:
 
     # Check tests/fixtures as fallback (e.g. for test datasets)
     fixtures_dir = (PROJECT_ROOT / "tests" / "fixtures").resolve()
-    fixtures_target = (fixtures_dir / clean_str).resolve()
-    if fixtures_target.is_relative_to(fixtures_dir) and fixtures_target.exists() and fixtures_target.is_file():
+    fixtures_target = (fixtures_dir / normalized_str).resolve()
+    if (
+        fixtures_target.is_relative_to(fixtures_dir)
+        and fixtures_target.exists()
+        and fixtures_target.is_file()
+        and not is_sensitive_filename(fixtures_target.name)
+    ):
         return fixtures_target
 
     # Check knowledge_base as fallback
     kb_dir = (PROJECT_ROOT / "knowledge_base").resolve()
-    kb_target = (kb_dir / clean_str).resolve()
-    if kb_target.is_relative_to(kb_dir) and kb_target.exists() and kb_target.is_file():
+    kb_target = (kb_dir / normalized_str).resolve()
+    if (
+        kb_target.is_relative_to(kb_dir)
+        and kb_target.exists()
+        and kb_target.is_file()
+        and not is_sensitive_filename(kb_target.name)
+    ):
         return kb_target
 
     return None
@@ -148,10 +158,14 @@ def analyze_excel_file(filename: str, sheet_name: str = "") -> str:
         return f"Excel file '{filename}' not found."
 
     try:
-        excel = pd.ExcelFile(file_path)
-        sheets = excel.sheet_names
-        chosen_sheet = sheet_name if (sheet_name and sheet_name in sheets) else sheets[0]
-        df = pd.read_excel(file_path, sheet_name=chosen_sheet)
+        with pd.ExcelFile(file_path) as excel:
+            sheets = excel.sheet_names
+            if not sheets:
+                return f"Excel file '{filename}' contains no worksheets."
+            if sheet_name and sheet_name not in sheets:
+                return f"Sheet '{sheet_name}' not found in '{filename}'. Available sheets: {', '.join(sheets)}."
+            chosen_sheet = sheet_name if sheet_name else sheets[0]
+            df = pd.read_excel(excel, sheet_name=chosen_sheet)
     except Exception as e:
         return f"Error reading Excel file: {e}"
 

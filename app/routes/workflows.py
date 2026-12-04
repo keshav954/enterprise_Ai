@@ -6,6 +6,7 @@ and developer test execution.
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Path as APIPath
 from pydantic import BaseModel, Field, field_validator
 
 from app.security.guard import (
@@ -32,10 +33,13 @@ from app.tools.workspace_tools import get_current_key_hash, set_current_key_hash
 router = APIRouter(prefix="/workflows", tags=["Workflows & Orchestration"])
 
 
+TASK_ID_PATTERN = r"^[A-Za-z0-9_-]{3,64}$"
+
+
 class CreatePlanRequest(BaseModel):
-    goal: str = Field(..., min_length=1, description="High-level business or engineering goal")
+    goal: str = Field(..., min_length=1, max_length=500, description="High-level business or engineering goal")
     proposed_steps: Optional[str] = Field(
-        "", description="Optional newline-separated step list"
+        "", max_length=8000, description="Optional newline-separated step list"
     )
 
     @field_validator("goal")
@@ -48,7 +52,15 @@ class CreatePlanRequest(BaseModel):
 
 
 class ApprovalRequest(BaseModel):
-    action_description: str = Field(..., description="Action description needing human review")
+    action_description: str = Field(..., min_length=1, max_length=1000, description="Action description needing human review")
+
+    @field_validator("action_description")
+    @classmethod
+    def action_must_not_be_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("action_description must not be empty.")
+        return stripped
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -56,15 +68,30 @@ class ApprovalDecisionRequest(BaseModel):
 
 
 class VerifyRequest(BaseModel):
-    verification_criteria: str = Field(..., description="Criteria to validate against")
+    verification_criteria: str = Field(..., min_length=1, max_length=1000, description="Criteria to validate against")
+
+    @field_validator("verification_criteria")
+    @classmethod
+    def criteria_must_not_be_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("verification_criteria must not be empty.")
+        return stripped
 
 
 class TestRunRequest(BaseModel):
-    test_target: Optional[str] = Field("tests/", description="Target test directory or file")
+    test_target: Optional[str] = Field("tests/", max_length=256, description="Target test directory or file")
 
 
 class DiagnoseRequest(BaseModel):
-    test_output: str = Field(..., description="Pytest raw stdout/stderr output")
+    test_output: str = Field(..., min_length=1, max_length=20000, description="Pytest raw stdout/stderr output")
+
+    @field_validator("test_output")
+    @classmethod
+    def output_must_not_be_blank(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("test_output must not be empty.")
+        return value
 
 
 @router.post("/plan", dependencies=[Depends(verify_api_token), Depends(rate_limiter)])
@@ -97,7 +124,7 @@ def list_tasks(request: Request = None):
 
 
 @router.get("/tasks/{task_id}", dependencies=[Depends(rate_limiter)])
-def get_task(task_id: str, request: Request = None):
+def get_task(task_id: str = APIPath(..., pattern=TASK_ID_PATTERN), request: Request = None):
     """Get live details, steps, and audit logs of a workflow."""
     if request:
         key_hash = getattr(request.state, "key_hash", None)
@@ -117,7 +144,7 @@ def get_task(task_id: str, request: Request = None):
 
 
 @router.post("/tasks/{task_id}/approval-request", dependencies=[Depends(verify_api_token), Depends(rate_limiter)])
-def request_approval(task_id: str, req: ApprovalRequest, request: Request = None):
+def request_approval(req: ApprovalRequest, task_id: str = APIPath(..., pattern=TASK_ID_PATTERN), request: Request = None):
     """Pause a workflow step and request human authorization."""
     if request:
         key_hash = getattr(request.state, "key_hash", None)
@@ -133,7 +160,7 @@ def request_approval(task_id: str, req: ApprovalRequest, request: Request = None
 
 
 @router.post("/tasks/{task_id}/approve", dependencies=[Depends(verify_api_token), Depends(rate_limiter)])
-def submit_approval(task_id: str, req: ApprovalDecisionRequest, request: Request = None):
+def submit_approval(req: ApprovalDecisionRequest, task_id: str = APIPath(..., pattern=TASK_ID_PATTERN), request: Request = None):
     """Record human approval or rejection for a pending action."""
     if request:
         key_hash = getattr(request.state, "key_hash", None)
@@ -149,7 +176,7 @@ def submit_approval(task_id: str, req: ApprovalDecisionRequest, request: Request
 
 
 @router.post("/tasks/{task_id}/verify", dependencies=[Depends(verify_api_token), Depends(rate_limiter)])
-def verify_workflow(task_id: str, req: VerifyRequest, request: Request = None):
+def verify_workflow(req: VerifyRequest, task_id: str = APIPath(..., pattern=TASK_ID_PATTERN), request: Request = None):
     """Verify workflow outputs against criteria and produce an evidence audit."""
     if request:
         key_hash = getattr(request.state, "key_hash", None)

@@ -54,14 +54,15 @@ def extract_pdf_pages(file_path: Path) -> list[dict[str, Any]]:
         from pypdf import PdfReader
 
         sections: list[dict[str, Any]] = []
-        reader = PdfReader(str(file_path))
-        for page_idx, page in enumerate(reader.pages, start=1):
-            page_text = page.extract_text() or ""
-            if page_text.strip():
-                sections.append({
-                    "page": page_idx,
-                    "text": page_text.strip(),
-                })
+        with file_path.open("rb") as f:
+            reader = PdfReader(f)
+            for page_idx, page in enumerate(reader.pages, start=1):
+                page_text = page.extract_text() or ""
+                if page_text.strip():
+                    sections.append({
+                        "page": page_idx,
+                        "text": page_text.strip(),
+                    })
         return sections
     except Exception as exc:
         logger.warning("Failed to extract PDF %s: %s", file_path, exc)

@@ -8,9 +8,11 @@ Tests:
 5. Library screen loads and calls GET /knowledge-base/documents.
 """
 import json
+import os
 import socket
 import threading
 import time
+import urllib.request
 
 import pytest
 
@@ -30,15 +32,44 @@ def get_free_port():
 @pytest.fixture(scope="module")
 def live_server_url():
     import uvicorn
+
+    from app.config.settings import settings
+
+    prev_fake = settings.gemini_fake
+    prev_env_fake = os.environ.get("GEMINI_FAKE")
+    settings.gemini_fake = True
+    os.environ["GEMINI_FAKE"] = "1"
+
     port = get_free_port()
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
     server = uvicorn.Server(config)
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
-    time.sleep(1.5)
+
     url = f"http://127.0.0.1:{port}"
-    yield url
-    server.should_exit = True
+    deadline = time.time() + 15.0
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"{url}/health", timeout=1) as resp:
+                if resp.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.1)
+    else:
+        server.should_exit = True
+        t.join(timeout=5)
+        raise RuntimeError(f"Live test server failed to listen on {url} within 15s")
+
+    try:
+        yield url
+    finally:
+        server.should_exit = True
+        t.join(timeout=5)
+        settings.gemini_fake = prev_fake
+        if prev_env_fake is None:
+            os.environ.pop("GEMINI_FAKE", None)
+        else:
+            os.environ["GEMINI_FAKE"] = prev_env_fake
 
 
 @pytest.fixture(scope="module")
@@ -157,15 +188,29 @@ def test_markdown_rendering_and_home_workflow_counts(browser_context, live_serve
     assert int(page.locator("#home-usage-workflows").inner_text()) == len(tasks_list)
     assert page.locator("#home-preview-task-id").inner_text() == f"#{task_id}"
 
-    # Verify Markdown table + heading + code block rendering inside sanitizeAndRenderMarkdown
+    # Verify local marked + table CSS + empty session Resume & Delete Session button
     page.locator("#tab-assistant").click()
+    assert page.evaluate("() => Boolean(window.marked && typeof window.marked.parse === 'function')")
     rendered_html = page.evaluate("""() => {
         const md = "## Summary\\n\\n| Metric | Value |\\n|---|---|\\n| Revenue | 100 |\\n\\n```python\\nprint(1)\\n```";
-        return window.AppUI.sanitizeAndRenderMarkdown(md);
+        const html = window.AppUI.sanitizeAndRenderMarkdown(md);
+        document.getElementById('assistant-result-body').innerHTML = html;
+        return html;
     }""")
     assert "<h" in rendered_html
     assert "<table>" in rendered_html
     assert "<pre><code" in rendered_html
+    assert page.evaluate(
+        "() => getComputedStyle(document.querySelector('#assistant-result-body table')).borderCollapse"
+    ) == "collapse"
+
+    # Delete Session button calls DELETE /chat/{session_id} after creating a session
+    page.locator("#assistant-followup-input").fill("Session delete test prompt")
+    with page.expect_response(lambda res: "/chat" in res.url and res.request.method == "POST" and res.status == 200, timeout=10000):
+        page.locator("#btn-assistant-send").click()
+    page.wait_for_selector(".plan-step-item", timeout=8000)
+    with page.expect_response(lambda res: "/chat/" in res.url and res.request.method == "DELETE" and res.status == 200, timeout=8000):
+        page.locator("#btn-assistant-delete-session").click()
     page.close()
 
 
@@ -218,13 +263,22 @@ def test_screen_3_approvals_loads_and_calls_workflows(browser_context, live_serv
     assert "active" in (page.locator("#screen-approvals").get_attribute("class") or "")
     assert page.locator(".filter-pill").count() == 4
     assert page.locator("#detail-task-goal").inner_text() != ""
-    # Verify steps & audit logs actually render from /workflows/tasks/{id} details payload
+    # Wait until detail steps & audit logs actually render from /workflows/tasks/{id} details payload
     page.wait_for_function(
         "() => !document.getElementById('detail-steps-tbody').innerText.includes('No steps declared')",
         timeout=8000,
     )
     assert page.locator("#detail-steps-tbody tr").count() >= 1
     assert "No audit entries recorded yet" not in page.locator("#detail-audit-list").inner_text()
+    assert page.locator("#detail-steps-table thead th").last.inner_text() == "Gate"
+
+    # Reject disables action buttons
+    with page.expect_response(lambda res: "/approve" in res.url and res.status == 200, timeout=8000):
+        page.locator("#btn-detail-reject").click()
+    page.wait_for_function(
+        "() => document.getElementById('btn-detail-approve').disabled === true",
+        timeout=5000,
+    )
 
     page.close()
 

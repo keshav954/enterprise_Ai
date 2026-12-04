@@ -86,44 +86,51 @@ def _vector_count() -> int:
 
 def build_vector_index() -> Dict[str, Any]:
     """
-    Build or rebuild the vector index from knowledge-base documents.
+    Build or rebuild the vector index from knowledge-base documents under _store_lock.
+    Computes embeddings before clearing old rows so encoding failures do not wipe existing vectors.
     """
-    documents = build_documents()
     with _store_lock:
+        documents = build_documents()
+        if not documents:
+            conn = _connect()
+            try:
+                conn.execute("DELETE FROM embeddings")
+                conn.execute("DELETE FROM index_metadata")
+                conn.commit()
+            finally:
+                conn.close()
+            return {
+                "status": "error",
+                "message": "Knowledge base is empty.",
+                "documents": 0,
+                "chunks": 0,
+            }
+
+        model = get_embedding_model()
+        texts = [document["text"] for document in documents]
+        embeddings = np.asarray(
+            model.encode(texts, show_progress_bar=False),
+            dtype=np.float32,
+        )
+        embed_dim = int(embeddings.shape[1]) if embeddings.ndim == 2 and len(embeddings) > 0 else 0
+
+        rows = []
+        for index, document in enumerate(documents):
+            vec_bytes = np.asarray(embeddings[index], dtype=np.float32).tobytes()
+            rows.append((
+                f"{document['source']}::{index}",
+                document["text"],
+                str(document.get("source", "")),
+                str(document.get("filename", "")),
+                str(document.get("file_type", "TEXT")),
+                int(document.get("page") or 0),
+                int(document.get("chunk_id", index)),
+                vec_bytes,
+            ))
+
         conn = _connect()
         try:
             conn.execute("DELETE FROM embeddings")
-            if not documents:
-                conn.commit()
-                return {
-                    "status": "error",
-                    "message": "Knowledge base is empty.",
-                    "documents": 0,
-                    "chunks": 0,
-                }
-
-            model = get_embedding_model()
-            texts = [document["text"] for document in documents]
-            embeddings = np.asarray(
-                model.encode(texts, show_progress_bar=False),
-                dtype=np.float32,
-            )
-            embed_dim = int(embeddings.shape[1]) if embeddings.ndim == 2 and len(embeddings) > 0 else 0
-
-            rows = []
-            for index, document in enumerate(documents):
-                vec_bytes = np.asarray(embeddings[index], dtype=np.float32).tobytes()
-                rows.append((
-                    f"{document['source']}::{index}",
-                    document["text"],
-                    str(document.get("source", "")),
-                    str(document.get("filename", "")),
-                    str(document.get("file_type", "TEXT")),
-                    int(document.get("page") or 0),
-                    int(document.get("chunk_id", index)),
-                    vec_bytes,
-                ))
-
             conn.executemany(
                 """
                 INSERT INTO embeddings

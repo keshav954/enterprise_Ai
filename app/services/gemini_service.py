@@ -14,6 +14,7 @@ import logging
 import os
 import threading
 import uuid
+from collections import OrderedDict
 from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
@@ -47,7 +48,7 @@ MAX_SESSIONS = settings.max_sessions
 MAX_TOOL_OUTPUT_CHARS = 20000
 
 # Store chat sessions, ownership, and per-session locks protected by thread locks
-sessions: Dict[str, Any] = {}
+sessions: "OrderedDict[str, Any]" = OrderedDict()
 session_owners: Dict[str, str] = {}
 _session_locks: Dict[str, threading.Lock] = {}
 _sessions_lock = threading.Lock()
@@ -57,11 +58,21 @@ def _get_session_lock(session_id: str) -> threading.Lock:
     with _sessions_lock:
         if session_id not in _session_locks:
             if len(_session_locks) > max(32, int(settings.max_sessions or 100) * 4):
-                inactive = [sid for sid in _session_locks if sid not in sessions]
+                inactive = [
+                    sid for sid, lk in _session_locks.items()
+                    if sid not in sessions and not lk.locked()
+                ]
                 for sid in inactive:
                     _session_locks.pop(sid, None)
             _session_locks[session_id] = threading.Lock()
         return _session_locks[session_id]
+
+
+def _evict_memory_chat(session_id: str) -> None:
+    """Remove live in-memory Chat so future messages rebuild cleanly from SQLite."""
+    with _sessions_lock:
+        sessions.pop(session_id, None)
+        session_owners.pop(session_id, None)
 
 TOOL_MAP = {tool.__name__: tool for tool in TOOLS}
 MAX_TOOL_LOOPS = 5
@@ -219,8 +230,7 @@ def send_message(
         with _sessions_lock:
             if session_id not in sessions:
                 while len(sessions) >= max_sessions:
-                    oldest = next(iter(sessions))
-                    del sessions[oldest]
+                    oldest, _ = sessions.popitem(last=False)
                     session_owners.pop(oldest, None)
 
                 sessions[session_id] = client.chats.create(
@@ -232,6 +242,8 @@ def send_message(
                     ),
                 )
                 session_owners[session_id] = effective_hash
+            else:
+                sessions.move_to_end(session_id)
             chat = sessions[session_id]
 
         try:
@@ -334,6 +346,7 @@ def send_message(
                 try:
                     response = chat.send_message(function_responses)
                 except Exception as e:
+                    _evict_memory_chat(session_id)
                     error_msg = str(e)
                     if "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
                         friendly_err = (
@@ -360,12 +373,15 @@ def send_message(
                 break
 
         if getattr(response, "function_calls", None):
-            # Finalize in-flight function-calling state so live Chat never retains unanswered calls
+            # Finalize in-flight function-calling state or evict broken live Chat
             try:
                 response = chat.send_message(
                     "Tool step limit reached. Summarize what you observed from the executed tools in plain text without calling additional tools."
                 )
+                if getattr(response, "function_calls", None):
+                    _evict_memory_chat(session_id)
             except Exception:
+                _evict_memory_chat(session_id)
                 response = None
 
         reply_text = (getattr(response, "text", None) if response is not None else None) or (

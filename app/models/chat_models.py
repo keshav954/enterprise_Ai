@@ -19,9 +19,9 @@ class ChatRequest(BaseModel):
     @field_validator("message")
     @classmethod
     def validate_message(cls, v: str) -> str:
-        if not v or len(v.strip()) == 0:
-            raise ValueError("Message must be between 1 and 4000 characters and cannot be empty.")
         max_chars = settings.max_message_chars
+        if not v or len(v.strip()) == 0:
+            raise ValueError(f"Message must be between 1 and {max_chars} characters and cannot be empty.")
         if len(v) > max_chars:
             raise ValueError(f"Message exceeds maximum allowed length of {max_chars} characters.")
         return v

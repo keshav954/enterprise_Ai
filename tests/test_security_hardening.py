@@ -273,3 +273,61 @@ def test_rate_limit_zero_disables_and_rejected_heavy_does_not_burn_regular(monke
     finally:
         if test_file.exists():
             test_file.unlink()
+
+
+def test_single_use_approval_and_verified_lock_and_hidden_dir_guards(monkeypatch):
+    from app.tools.workflow_tools import has_active_human_approval
+    from app.tools.workspace_tools import (
+        count_workspace_files,
+        list_workspace_files,
+        rename_workspace_item,
+        workspace_summary,
+        workspace_tree,
+    )
+
+    set_current_key_hash("single_use_hash")
+    write_workspace_file("f_a.txt", "one")
+    write_workspace_file("f_b.txt", "two")
+
+    plan = create_task_plan("Delete one file safely")
+    request_task_approval(plan.task_id, "Delete f_a.txt")
+    approve_task_step(plan.task_id, approved=True)
+
+    # First delete succeeds and consumes single-use delete grant
+    tok = set_agent_execution(True)
+    try:
+        assert "Successfully deleted" in delete_workspace_file("f_a.txt")
+        # Second delete without fresh approval must be blocked
+        assert "Approval Required" in delete_workspace_file("f_b.txt")
+    finally:
+        in_agent_execution.reset(tok)
+
+    # Verify workflow locks it; approve_task_step cannot reopen verified workflow
+    assert "Workflow Verified" in verify_task_result(plan.task_id, "verified")
+    assert "already verified" in approve_task_step(plan.task_id, approved=True)
+    assert has_active_human_approval("single_use_hash") is False
+
+    # Hidden directory, secrets.json listing, trailing dot/ADS, and rename overwrite checks
+    ws = get_workspace_dir()
+    (ws / "secrets.json").write_text("{}", encoding="utf-8")
+    hidden_dir = ws / ".hidden_cfg"
+    hidden_dir.mkdir(exist_ok=True)
+    (hidden_dir / "secret.txt").write_text("leak-candidate", encoding="utf-8")
+
+    assert "secrets.json" not in list_workspace_files()
+    assert "secret.txt" not in workspace_tree()
+    assert "secret.txt" not in search_workspace_files("secret")
+    assert "leak-candidate" not in search_text_in_workspace("leak-candidate")
+    assert "Files: 1" in workspace_summary()
+    assert count_workspace_files() == {"files": 1, "folders": 0}
+    assert read_workspace_file("secrets.json.") == "Access Denied."
+    assert read_workspace_file("secrets.json::$DATA") == "Access Denied."
+
+    write_workspace_file("existing_dest.txt", "keep")
+    assert "Destination already exists" in rename_workspace_item("f_b.txt", "existing_dest.txt")
+    assert "not found" in compare_documents("bad.exe", "company_handbook.md")
+
+    # Case-insensitive "bearer " header check
+    monkeypatch.setattr(settings, "app_api_key", USER_A_KEY)
+    assert client.get("/tools", headers={"Authorization": f"bearer {USER_A_KEY}"}).status_code == 200
+

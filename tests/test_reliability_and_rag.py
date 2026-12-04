@@ -242,3 +242,87 @@ def test_placeholder_gemini_key_and_tool_loop_exhaustion_and_no_orphan_turns(mon
     fail_res = gemini_service.send_message("Failing prompt", session_id="fail-503-sess-01", key_hash="h_fail")
     assert "Unavailable" in fail_res["reply"]
     assert memory_service.get_history("fail-503-sess-01", key_hash="h_fail") is None
+
+
+def test_wedged_tool_loop_evicts_chat_lru_and_empty_upload_preserves_index(monkeypatch, seed_kb_samples):
+    from pydantic import ValidationError
+
+    from app.models.chat_models import ChatRequest
+
+    # 1. Dynamic MAX_MESSAGE_CHARS in validation message
+    monkeypatch.setattr(settings, "max_message_chars", 123)
+    with pytest.raises(ValidationError, match="123 characters"):
+        ChatRequest(message="   ")
+
+    # 2. Empty upload returns 400 and preserves existing vector index
+    class Dim384Model:
+        def encode(self, texts, show_progress_bar=False):
+            return np.ones((len(texts), 384), dtype=np.float32)
+
+    monkeypatch.setattr(vector_store, "get_embedding_model", lambda: Dim384Model())
+    before_build = vector_store.build_vector_index()
+    assert before_build["vector_count"] > 0
+
+    monkeypatch.setattr(settings, "app_api_key", ADMIN_KEY)
+    monkeypatch.setattr(settings, "app_admin_keys", ADMIN_KEY)
+    hdr = {"Authorization": f"Bearer {ADMIN_KEY}"}
+    empty_res = client.post(
+        "/knowledge-base/upload",
+        headers=hdr,
+        files={"file": ("empty_upload.txt", io.BytesIO(b"   \n  "), "text/plain")},
+    )
+    assert empty_res.status_code == 400
+    assert not (document_loader.KNOWLEDGE_BASE_DIR / "empty_upload.txt").exists()
+    assert vector_store._vector_count() == before_build["vector_count"]
+
+    # 3. Workflow endpoint bounds check
+    assert client.get("/workflows/tasks/bad!id", headers=hdr).status_code == 422
+    assert client.post("/workflows/tasks/wf-12345678/verify", headers=hdr, json={"verification_criteria": "  "}).status_code == 422
+
+    # 4. Excel invalid sheet & file handle closing (unlink succeeds immediately on Windows)
+    set_current_key_hash("excel_close_hash")
+    xl_path = get_workspace_dir() / "multi_close.xlsx"
+    pd.DataFrame({"A": [1, 2]}).to_excel(xl_path, sheet_name="Summary", index=False)
+    assert "not found" in analyze_excel_file("multi_close.xlsx", sheet_name="MissingSheet")
+    assert "Excel Workbook" in analyze_excel_file("multi_close.xlsx", sheet_name="Summary")
+    xl_path.unlink()
+
+    # 5. Mid-loop 429 evicts live chat session + LRU keeps active session
+    gemini_service.sessions.clear()
+    gemini_service.session_owners.clear()
+
+    class MidLoop429Chat:
+        def send_message(self, msg):
+            if isinstance(msg, list):
+                raise RuntimeError("429 RESOURCE_EXHAUSTED mid-loop")
+            return SimpleNamespace(text=None, function_calls=[SimpleNamespace(name="get_company_info", args={})])
+
+    class MidLoopClient:
+        def __init__(self):
+            self.chats = SimpleNamespace(create=lambda **kw: MidLoop429Chat())
+
+    monkeypatch.setattr(gemini_service, "get_gemini_client", lambda: MidLoopClient())
+    res_mid = gemini_service.send_message("Trigger mid-loop", session_id="midloop-429-sess", key_hash="h_lru")
+    assert "Quota Exceeded" in res_mid["reply"]
+    assert "midloop-429-sess" not in gemini_service.sessions
+
+    # LRU check: touch s1 so s2 becomes least-recently-used and gets evicted before s1 when s3 arrives
+    monkeypatch.setattr(settings, "max_sessions", 2)
+
+    class SimpleOkChat:
+        def send_message(self, _msg):
+            return SimpleNamespace(text="ok", function_calls=None)
+
+    monkeypatch.setattr(
+        gemini_service,
+        "get_gemini_client",
+        lambda: SimpleNamespace(chats=SimpleNamespace(create=lambda **kw: SimpleOkChat())),
+    )
+    gemini_service.send_message("m1", session_id="lru-sess-0001", key_hash="h_lru")
+    gemini_service.send_message("m2", session_id="lru-sess-0002", key_hash="h_lru")
+    gemini_service.send_message("m1 again", session_id="lru-sess-0001", key_hash="h_lru")
+    gemini_service.send_message("m3", session_id="lru-sess-0003", key_hash="h_lru")
+    assert "lru-sess-0001" in gemini_service.sessions
+    assert "lru-sess-0003" in gemini_service.sessions
+    assert "lru-sess-0002" not in gemini_service.sessions
+

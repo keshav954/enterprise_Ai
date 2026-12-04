@@ -6,8 +6,15 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
-from app.rag.document_loader import KNOWLEDGE_BASE_DIR, SUPPORTED_EXTENSIONS
+from app.rag.document_loader import (
+    KNOWLEDGE_BASE_DIR,
+    SUPPORTED_EXTENSIONS,
+    extract_csv_text,
+    extract_docx_text,
+    extract_pdf_pages,
+)
 from app.rag.rag_service import knowledge_base_stats, rebuild_knowledge_base
+from app.rag.vector_store import _store_lock
 from app.security.guard import heavy_rate_limiter, is_admin_request, rate_limiter, set_current_admin, verify_admin_key
 from app.tools.workspace_tools import set_current_key_hash
 
@@ -111,11 +118,44 @@ async def upload_document(
 
     content = b"".join(chunks)
 
+    def _has_extractable_content(path: Path) -> bool:
+        ext = path.suffix.lower()
+        if ext == ".pdf":
+            return bool(extract_pdf_pages(path))
+        if ext == ".docx":
+            return bool(extract_docx_text(path).strip())
+        if ext == ".csv":
+            csv_txt = extract_csv_text(path)
+            return bool(csv_txt.strip()) and not csv_txt.startswith("Error reading CSV:")
+        return bool(path.read_text(encoding="utf-8", errors="replace").strip())
+
     def _persist_and_rebuild() -> tuple[str, dict]:
         set_current_admin(True)
-        target_path.write_bytes(content)
-        rebuild_res = rebuild_knowledge_base()
-        return rebuild_res, knowledge_base_stats()
+        with _store_lock:
+            if target_path.exists() and not overwrite:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Conflict: Document '{safe_filename}' already exists. Pass overwrite=true to overwrite.",
+                )
+            previous_bytes = target_path.read_bytes() if target_path.exists() else None
+            target_path.write_bytes(content)
+            if not _has_extractable_content(target_path):
+                if previous_bytes is not None:
+                    target_path.write_bytes(previous_bytes)
+                else:
+                    target_path.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Uploaded document '{safe_filename}' contains no extractable text.",
+                )
+            rebuild_res = rebuild_knowledge_base()
+            if rebuild_res.startswith("Rebuild failed:"):
+                if previous_bytes is not None:
+                    target_path.write_bytes(previous_bytes)
+                else:
+                    target_path.unlink(missing_ok=True)
+                raise HTTPException(status_code=400, detail=rebuild_res)
+            return rebuild_res, knowledge_base_stats()
 
     rebuild_res, stats = await run_in_threadpool(_persist_and_rebuild)
 

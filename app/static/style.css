@@ -2104,6 +2104,7 @@ h1, h2, h3, h4, h5, h6 {
   font-size: 0.92rem;
 }
 
+.result-prose-body table,
 .prose-body table {
   width: 100%;
   border-collapse: collapse;
@@ -2111,6 +2112,8 @@ h1, h2, h3, h4, h5, h6 {
   font-size: 0.9rem;
 }
 
+.result-prose-body th,
+.result-prose-body td,
 .prose-body th,
 .prose-body td {
   border: 1px solid var(--rule);
@@ -2118,6 +2121,7 @@ h1, h2, h3, h4, h5, h6 {
   text-align: left;
 }
 
+.result-prose-body th,
 .prose-body th {
   background-color: var(--surface-alt);
   font-weight: 600;

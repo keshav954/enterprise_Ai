@@ -79,6 +79,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const assistantSessionId = document.getElementById('assistant-session-id');
   const assistantTaskQuestion = document.getElementById('assistant-task-question');
   const btnAssistantNewTask = document.getElementById('btn-assistant-new-task');
+  const btnAssistantDeleteSession = document.getElementById('btn-assistant-delete-session');
   const assistantPlanStatus = document.getElementById('assistant-plan-status');
   const assistantPlanSteps = document.getElementById('assistant-plan-steps');
   const assistantResultBody = document.getElementById('assistant-result-body');
@@ -631,6 +632,26 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
 
+    if (btnAssistantNewTask) {
+      btnAssistantNewTask.addEventListener('click', () => resetAssistantTask());
+    }
+
+    if (btnAssistantDeleteSession) {
+      btnAssistantDeleteSession.addEventListener('click', async () => {
+        const targetId = state.sessionId;
+        if (!targetId) return;
+        const delRes = await apiFetch(`/chat/${encodeURIComponent(targetId)}`, { method: 'DELETE' });
+        if (delRes.ok) {
+          showToast(`Session ${targetId} deleted.`, 'toast-success');
+          resetAssistantTask();
+          loadDashboardData();
+        } else if (delRes.status === 404) {
+          resetAssistantTask();
+          showToast('Started a fresh session (no stored history on server).', 'toast-info');
+        }
+      });
+    }
+
     if (btnCopyResult && assistantResultBody) {
       btnCopyResult.addEventListener('click', () => {
         const text = assistantResultBody.innerText;
@@ -1160,28 +1181,30 @@ document.addEventListener('DOMContentLoaded', () => {
       btnResume.className = 'btn-activity-resume';
       btnResume.textContent = 'Resume';
       btnResume.addEventListener('click', async () => {
-        state.sessionId = sessId;
         showScreen('assistant');
-        updateAssistantSessionDisplay();
         const histRes = await apiFetch(`/chat/${encodeURIComponent(sessId)}/history`);
+        resetAssistantTask();
+        state.sessionId = sessId;
+        updateAssistantSessionDisplay();
         if (histRes.ok && histRes.data && Array.isArray(histRes.data.history)) {
           const history = histRes.data.history;
           if (history.length === 0) {
-            clearAssistantScreen();
             showToast('Session loaded (no saved messages yet).', 'toast-info');
             return;
           }
           const lastUser = [...history].reverse().find(m => m.role === 'user');
-          const lastModel = [...history].reverse().find(m => m.role === 'model');
           if (assistantTaskQuestion) {
             assistantTaskQuestion.textContent = lastUser ? lastUser.text : `Session ${sessId}`;
           }
           if (assistantPlanStatus) assistantPlanStatus.textContent = 'Loaded';
+          if (assistantPlanSteps) {
+            assistantPlanSteps.innerHTML = `<div class="empty-steps-text">Loaded ${history.length} saved message turn(s) from session history.</div>`;
+          }
           if (assistantResultBody) {
             const transcriptMd = history
-              .map(m => `**${m.role === 'user' ? 'User' : 'Assistant'}:** ${m.text}`)
+              .map(m => `**${m.role === 'user' ? 'User' : 'Assistant'}:**\n\n${m.text}`)
               .join('\n\n---\n\n');
-            assistantResultBody.innerHTML = sanitizeAndRenderMarkdown(lastModel ? lastModel.text : transcriptMd);
+            assistantResultBody.innerHTML = sanitizeAndRenderMarkdown(transcriptMd);
           }
         }
       });
@@ -1464,6 +1487,11 @@ document.addEventListener('DOMContentLoaded', () => {
       detailStatusTag.textContent = (task.status || 'Pending').toUpperCase();
     }
 
+    const isTerminal = s === 'verified' || s === 'rejected';
+    if (btnDetailApprove) btnDetailApprove.disabled = isTerminal;
+    if (btnDetailRequestChanges) btnDetailRequestChanges.disabled = isTerminal;
+    if (btnDetailReject) btnDetailReject.disabled = isTerminal;
+
     // Steps Table
     if (detailStepsTbody) {
       detailStepsTbody.innerHTML = '';
@@ -1681,7 +1709,10 @@ document.addEventListener('DOMContentLoaded', () => {
     docs.forEach(doc => {
       const tr = document.createElement('tr');
 
-      const sizeKb = doc.size_bytes ? (doc.size_bytes / 1024).toFixed(1) + ' KB' : '-';
+      let sizeKb = '-';
+      if (typeof doc.size_bytes === 'number') {
+        sizeKb = doc.size_bytes === 0 ? '0 B' : (doc.size_bytes / 1024).toFixed(1) + ' KB';
+      }
       let dateStr = '-';
       if (doc.last_modified) {
         const d = new Date(doc.last_modified * 1000);

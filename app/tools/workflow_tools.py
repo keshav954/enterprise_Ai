@@ -154,6 +154,7 @@ def create_task_plan(goal: str, proposed_steps: str = "") -> TaskPlanResult:
         "created_at": datetime.now().isoformat(),
         "status": "in_progress",
         "human_approved": False,
+        "delete_grant_available": False,
         "current_step": 1,
         "steps": steps_list,
         "logs": [f"[{datetime.now().strftime('%H:%M:%S')}] Workflow initialized for goal: {goal.strip()}"],
@@ -217,6 +218,7 @@ def request_task_approval(task_id: str, action_description: str) -> str:
 
         wf["status"] = "awaiting_approval"
         wf["human_approved"] = False
+        wf["delete_grant_available"] = False
         wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Approval requested for action: {action_description}")
         _persist_workflow_locked(wf)
 
@@ -229,15 +231,38 @@ def request_task_approval(task_id: str, action_description: str) -> str:
 
 
 def has_active_human_approval(key_hash: str) -> bool:
-    """Return True only if caller has an explicitly human-approved active workflow."""
+    """
+    Return True only if caller's latest unverified active workflow holds an unconsumed
+    human delete grant. Verified, awaiting_approval, or rejected states return False.
+    """
     _ensure_workflows_loaded()
     with _workflows_lock:
         for wf in reversed(list(_WORKFLOWS.values())):
             if wf.get("key_hash") != key_hash:
                 continue
-            if wf.get("status") == "rejected":
+            status = wf.get("status", "")
+            if status in ("awaiting_approval", "rejected"):
                 return False
-            if wf.get("human_approved") is True and wf.get("status") in ("in_progress", "approved", "verified"):
+            if status == "verified":
+                continue
+            return bool(wf.get("human_approved") and wf.get("delete_grant_available"))
+        return False
+
+
+def consume_human_approval(key_hash: str) -> bool:
+    """Consume the caller's active single-use human approval delete grant after execution."""
+    _ensure_workflows_loaded()
+    with _workflows_lock:
+        for wf in reversed(list(_WORKFLOWS.values())):
+            if wf.get("key_hash") != key_hash:
+                continue
+            status = wf.get("status", "")
+            if status in ("awaiting_approval", "rejected"):
+                return False
+            if status in ("in_progress", "approved") and wf.get("human_approved") and wf.get("delete_grant_available"):
+                wf["delete_grant_available"] = False
+                wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Single-use approval grant consumed for delete action.")
+                _persist_workflow_locked(wf)
                 return True
         return False
 
@@ -254,9 +279,13 @@ def approve_task_step(task_id: str, approved: bool = True) -> str:
         if not wf or wf.get("key_hash") != caller_hash:
             return f"Workflow `{task_id}` not found."
 
+        if wf.get("status") == "verified":
+            return f"❌ Workflow `{task_id}` is already verified and locked."
+
         if approved:
             wf["status"] = "in_progress"
             wf["human_approved"] = True
+            wf["delete_grant_available"] = True
             for st in wf.get("steps", []):
                 if st.get("requires_approval") and st.get("status") in ("pending", "rejected"):
                     st["status"] = "approved"
@@ -266,6 +295,7 @@ def approve_task_step(task_id: str, approved: bool = True) -> str:
         else:
             wf["status"] = "rejected"
             wf["human_approved"] = False
+            wf["delete_grant_available"] = False
             for st in wf.get("steps", []):
                 if st.get("requires_approval") and st.get("status") == "pending":
                     st["status"] = "rejected"
@@ -299,6 +329,7 @@ def verify_task_result(task_id: str, verification_criteria: str) -> str:
             s["status"] = "completed"
 
         wf["status"] = "verified"
+        wf["delete_grant_available"] = False
         wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Verification completed against: {verification_criteria}")
         _persist_workflow_locked(wf)
         step_count = len(wf["steps"])

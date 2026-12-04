@@ -148,7 +148,7 @@ async def verify_api_key(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if not authorization or not authorization.startswith("Bearer "):
+    if not authorization or len(authorization) < 7 or authorization[:7].lower() != "bearer ":
         logger.warning(
             "Security event: Missing or malformed Authorization header from IP %s on %s %s",
             client_ip,

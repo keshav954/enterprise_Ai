@@ -93,8 +93,15 @@ MAX_DIR_COPY_BYTES = 10 * MAX_FILE_BYTES
 
 
 def is_sensitive_filename(name: str) -> bool:
-    """Case-insensitive check against protected secret/environment filenames."""
-    return str(name).strip().lower() in SENSITIVE_FILES_LOWER
+    """Case-insensitive check against protected secret/environment filenames (ignoring Windows trailing dots)."""
+    cleaned = str(name).strip().rstrip(".")
+    base_name = cleaned.split(":", 1)[0]
+    return base_name.lower() in SENSITIVE_FILES_LOWER
+
+
+def _is_hidden_rel_path(rel_path: Path) -> bool:
+    """Return True if any segment in rel_path starts with '.'."""
+    return any(part.startswith(".") for part in rel_path.parts)
 
 
 def _validate_tree_for_transfer(root_dir: Path, resolved_workspace: Path) -> None:
@@ -148,11 +155,13 @@ def safe_workspace_path(path_str: str) -> Path:
     ):
         raise PermissionError("Access Denied: Absolute paths are not permitted.")
 
-    # Cross-platform normalization: reject .. path traversal attempts regardless of \ or /
+    # Cross-platform normalization: reject .. traversal, colons (ADS/drives), and trailing-dot filenames
     normalized_str = clean_str.replace("\\", "/")
     parts = [p for p in normalized_str.split("/") if p and p != "."]
     if ".." in normalized_str.split("/"):
         raise PermissionError("Access Denied: Path escapes the sandboxed workspace.")
+    if ":" in clean_str or any(p != "." and p.endswith(".") for p in parts):
+        raise PermissionError("Access Denied: Invalid filename syntax.")
 
     # Sandbox root guard: refuse direct access/deletion/rename of workspace root (.)
     if normalized_str in (".", "./", ".\\") or not parts:
@@ -194,7 +203,7 @@ def list_workspace_files():
     ws = get_workspace_dir()
     resolved_workspace = ws.resolve()
     for item in ws.iterdir():
-        if item.name.startswith("."):
+        if item.name.startswith(".") or is_sensitive_filename(item.name):
             continue
         if item.name in ["venv", "__pycache__"]:
             continue
@@ -278,7 +287,8 @@ def delete_workspace_file(filename: str):
     Deletes a file from the workspace.
     """
     try:
-        if is_agent_execution():
+        agent_mode = is_agent_execution()
+        if agent_mode:
             from app.tools.workflow_tools import has_active_human_approval
 
             if not has_active_human_approval(get_current_key_hash()):
@@ -294,6 +304,10 @@ def delete_workspace_file(filename: str):
             return "Cannot delete a directory."
 
         target_path.unlink()
+        if agent_mode:
+            from app.tools.workflow_tools import consume_human_approval
+
+            consume_human_approval(get_current_key_hash())
         return f"Successfully deleted '{filename}'."
     except (PermissionError, ValueError):
         return "Access Denied."
@@ -320,7 +334,8 @@ def delete_workspace_folder(foldername: str):
     Deletes an empty folder from the workspace.
     """
     try:
-        if is_agent_execution():
+        agent_mode = is_agent_execution()
+        if agent_mode:
             from app.tools.workflow_tools import has_active_human_approval
 
             if not has_active_human_approval(get_current_key_hash()):
@@ -336,6 +351,10 @@ def delete_workspace_folder(foldername: str):
             return "This is not a folder."
 
         target_path.rmdir()
+        if agent_mode:
+            from app.tools.workflow_tools import consume_human_approval
+
+            consume_human_approval(get_current_key_hash())
         return f"Successfully deleted folder '{foldername}'."
     except (PermissionError, ValueError):
         return "Access Denied."
@@ -347,7 +366,7 @@ def delete_workspace_folder(foldername: str):
 
 def rename_workspace_item(old_name: str, new_name: str):
     """
-    Renames a file or folder in the workspace.
+    Renames a file or folder in the workspace safely without overwriting targets or bypassing size/symlink limits.
     """
     try:
         old_path = safe_workspace_path(old_name)
@@ -355,11 +374,24 @@ def rename_workspace_item(old_name: str, new_name: str):
 
         if not old_path.exists():
             return "Source not found."
+        if new_path.exists():
+            return "Destination already exists."
 
+        resolved_workspace = get_workspace_dir().resolve()
+        if old_path.is_dir():
+            _validate_tree_for_transfer(old_path, resolved_workspace)
+        elif old_path.is_symlink():
+            return "Access Denied."
+        elif old_path.stat().st_size > MAX_FILE_BYTES:
+            return "Error: File exceeds maximum allowed size of 1 MB."
+
+        new_path.parent.mkdir(parents=True, exist_ok=True)
         old_path.rename(new_path)
         return f"Successfully renamed '{old_name}' to '{new_name}'."
-    except (PermissionError, ValueError):
+    except PermissionError:
         return "Access Denied."
+    except ValueError as e:
+        return str(e) if str(e).startswith("Error:") else "Access Denied."
     except Exception as e:
         return f"Error: {str(e)}"
 
@@ -426,13 +458,14 @@ def copy_workspace_item(source: str, destination: str):
 
 def workspace_tree():
     """
-    Displays the workspace tree.
+    Displays the workspace tree, skipping hidden directories, sensitive files, and symlink escapes.
     """
     lines = []
     ws = get_workspace_dir()
     resolved_workspace = ws.resolve()
     for path in sorted(ws.rglob("*")):
-        if path.name.startswith(".") or "venv" in path.parts or "__pycache__" in path.parts:
+        rel = path.relative_to(ws)
+        if _is_hidden_rel_path(rel) or is_sensitive_filename(path.name) or "venv" in rel.parts or "__pycache__" in rel.parts:
             continue
         if path.is_symlink():
             try:
@@ -440,7 +473,7 @@ def workspace_tree():
                     continue
             except Exception:
                 continue
-        level = len(path.relative_to(ws).parts)
+        level = len(rel.parts)
         indent = "    " * (level - 1)
         prefix = "📁" if path.is_dir() else "📄"
         lines.append(f"{indent}{prefix} {path.name}")
@@ -449,7 +482,7 @@ def workspace_tree():
 
 def workspace_summary():
     """
-    Returns project statistics.
+    Returns project statistics, skipping hidden directories and sensitive files.
     """
     files = 0
     folders = 0
@@ -458,7 +491,8 @@ def workspace_summary():
     resolved_workspace = ws.resolve()
 
     for path in ws.rglob("*"):
-        if path.name.startswith(".") or "venv" in path.parts or "__pycache__" in path.parts:
+        rel = path.relative_to(ws)
+        if _is_hidden_rel_path(rel) or is_sensitive_filename(path.name) or "venv" in rel.parts or "__pycache__" in rel.parts:
             continue
         if path.is_symlink():
             try:
@@ -508,14 +542,15 @@ def get_file_information(filename: str):
 
 def count_workspace_files():
     """
-    Counts files and folders.
+    Counts files and folders, skipping hidden directories and sensitive files.
     """
     files = 0
     folders = 0
     ws = get_workspace_dir()
     resolved_workspace = ws.resolve()
     for item in ws.rglob("*"):
-        if item.name.startswith(".") or "venv" in item.parts or "__pycache__" in item.parts:
+        rel = item.relative_to(ws)
+        if _is_hidden_rel_path(rel) or is_sensitive_filename(item.name) or "venv" in rel.parts or "__pycache__" in rel.parts:
             continue
         if item.is_symlink():
             try:

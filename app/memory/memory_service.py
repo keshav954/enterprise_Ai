@@ -151,20 +151,28 @@ def save_message(session_id: str, role: str, text: str, key_hash: str = ""):
         raise ValueError("key_hash must be non-empty.")
 
     with closing(get_connection()) as conn:
-        # Check or register session ownership
+        # Check or register session ownership atomically against concurrent inserts
         cursor = conn.execute("SELECT key_hash FROM sessions WHERE session_id = ?", (session_id,))
         row = cursor.fetchone()
         if row is None:
-            conn.execute(
-                "INSERT INTO sessions (session_id, key_hash) VALUES (?, ?)",
-                (session_id, key_hash)
-            )
+            try:
+                conn.execute(
+                    "INSERT INTO sessions (session_id, key_hash) VALUES (?, ?)",
+                    (session_id, key_hash),
+                )
+            except sqlite3.IntegrityError:
+                row = conn.execute(
+                    "SELECT key_hash FROM sessions WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()
+                if row is not None and row["key_hash"] != key_hash:
+                    raise PermissionError("Cross-session access denied.")
         elif row["key_hash"] != key_hash:
             raise PermissionError("Cross-session access denied.")
 
         conn.execute(
             "INSERT INTO messages (session_id, role, text, key_hash) VALUES (?, ?, ?, ?)",
-            (session_id, role, text, key_hash)
+            (session_id, role, text, key_hash),
         )
         conn.commit()
 
@@ -257,9 +265,11 @@ def save_workflow_record(record: Dict[str, Any]) -> None:
 
 
 def load_workflow_records() -> Dict[str, Dict[str, Any]]:
-    """Load all persisted workflow records keyed by task_id."""
+    """Load all persisted workflow records in chronological creation/update order."""
     with closing(get_connection()) as conn:
-        rows = conn.execute("SELECT task_id, payload FROM workflows").fetchall()
+        rows = conn.execute(
+            "SELECT task_id, payload FROM workflows ORDER BY updated_at ASC, rowid ASC"
+        ).fetchall()
     loaded: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         try:

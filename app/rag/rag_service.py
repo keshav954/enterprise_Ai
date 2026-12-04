@@ -95,6 +95,8 @@ def _resolve_kb_document(filename: str) -> Optional[Path]:
 
     if not target.is_relative_to(kb_root) or not target.is_file():
         return None
+    if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
+        return None
     if is_sensitive_filename(target.name) or is_sensitive_filename(raw_target.name):
         return None
     return target
