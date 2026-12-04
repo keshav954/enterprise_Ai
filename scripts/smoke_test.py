@@ -41,20 +41,30 @@ def main():
 
     print(f"=== Starting Smoke Test against {base_url} ===")
 
-    # 1. Health check (unauthenticated)
+    # 1. Health check (unauthenticated hides model; authenticated includes model)
     print("\n[1/6] Testing GET /health...")
     status, body = make_request(f"{base_url}/health")
     assert status == 200, f"Expected 200 from /health, got {status}: {body}"
     health_data = json.loads(body)
     assert health_data.get("status") == "healthy", f"Unexpected health status: {health_data}"
-    print(f"  PASS: Service is healthy. Model: {health_data.get('model')}")
+    if api_key:
+        assert "model" not in health_data, "Unauthenticated /health must not disclose model"
+        _, auth_health_body = make_request(f"{base_url}/health", headers=auth_headers)
+        auth_health = json.loads(auth_health_body)
+        print(f"  PASS: Service is healthy. Model: {auth_health.get('model')}")
+    else:
+        print(f"  PASS: Service is healthy. Auth required: {health_data.get('auth_required')}")
 
-    # 2. Static dashboard endpoint (unauthenticated)
-    print("\n[2/6] Testing GET /dashboard...")
+    # 2. Static dashboard & assets check
+    print("\n[2/6] Testing GET /dashboard and /static assets...")
     status, body = make_request(f"{base_url}/dashboard")
     assert status == 200, f"Expected 200 from /dashboard, got {status}"
-    assert "<!DOCTYPE html>" in body or "Enterprise AI Employee" in body, "Dashboard HTML missing"
-    print("  PASS: Dashboard HTML rendered successfully.")
+    assert "Enterprise AI Employee" in body, "Dashboard HTML missing"
+    assert "Atlas" not in body, "Stale branding found in dashboard HTML"
+    for asset in ("/static/app.js", "/static/style.css"):
+        a_status, _ = make_request(f"{base_url}{asset}")
+        assert a_status == 200, f"Expected 200 from {asset}, got {a_status}"
+    print("  PASS: Dashboard HTML and static assets served cleanly.")
 
     # 3. Auth enforcement test (if api-key is configured)
     if api_key:

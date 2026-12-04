@@ -67,7 +67,7 @@ cd /opt/enterprise-ai
 
 # Clone the repository
 git clone https://github.com/keshav-sudo/Enterprise-AI-Employee.git .
-git checkout feature/hardening
+git checkout main
 
 # Configure production environment variables
 cp .env.example .env
@@ -96,6 +96,12 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 
 ## 4. Launching Application with Docker Compose
 
+Ensure the persistent host volume directories exist and are writable by the non-root container user (`UID 10001`):
+```bash
+mkdir -p data workspace knowledge_base reports
+sudo chown -R 10001:10001 data workspace knowledge_base reports
+```
+
 Build and launch the container in the background:
 ```bash
 docker compose up -d --build
@@ -112,9 +118,9 @@ Test internal health endpoint:
 curl -i http://localhost:8000/health
 ```
 
-Expected response:
+Expected response (unauthenticated callers do not see `model`):
 ```json
-{"status":"healthy","version":"0.5.0","model":"gemini-3.8-flash","gemini_configured":true,"gemini_fake":false}
+{"status":"healthy","version":"0.5.0","gemini_configured":true,"gemini_fake":false,"auth_required":true}
 ```
 
 ---
@@ -144,35 +150,15 @@ sudo certbot renew --dry-run
 
 ## 6. Automated Persistent Backups
 
-Create a daily backup script for SQLite chat history and vector embeddings:
+Run the built-in backup utility (`scripts/backup_db.py`) or schedule it nightly via cron:
 ```bash
-sudo mkdir -p /opt/backups
-sudo tee /opt/enterprise-ai/scripts/backup.sh > /dev/null << 'EOF'
-#!/bin/bash
-set -e
-TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-BACKUP_DIR="/opt/backups/$TIMESTAMP"
-mkdir -p "$BACKUP_DIR"
-
-echo "Backing up SQLite database..."
-# Use SQLite safe backup API to snapshot active WAL database safely
-sqlite3 /opt/enterprise-ai/data/memory.db ".backup '$BACKUP_DIR/memory.db'"
-
-echo "Backing up vector store..."
-tar -czf "$BACKUP_DIR/vectors.tar.gz" -C /opt/enterprise-ai/data vectors
-
-echo "Backup completed successfully to $BACKUP_DIR"
-
-# Keep last 14 days of backups
-find /opt/backups -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf {} +
-EOF
-
-chmod +x /opt/enterprise-ai/scripts/backup.sh
+sudo mkdir -p /opt/enterprise-ai/data/backups
+python3 /opt/enterprise-ai/scripts/backup_db.py
 ```
 
 Add cron job to run backup nightly at 2:00 AM:
 ```bash
-(crontab -l 2>/dev/null; echo "0 2 * * * /opt/enterprise-ai/scripts/backup.sh >> /var/log/backup.log 2>&1") | crontab -
+(crontab -l 2>/dev/null; echo "0 2 * * * cd /opt/enterprise-ai && python3 scripts/backup_db.py >> /var/log/backup.log 2>&1") | crontab -
 ```
 
 ---
@@ -182,9 +168,8 @@ Add cron job to run backup nightly at 2:00 AM:
 ### Deploying Updates
 ```bash
 cd /opt/enterprise-ai
-git pull origin feature/hardening
-docker compose build
-docker compose up -d --no-deps app
+git pull origin main
+docker compose up -d --build
 ```
 
 ### Emergency Rollback

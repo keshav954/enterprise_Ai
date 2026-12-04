@@ -1,7 +1,7 @@
 # Enterprise AI Employee: Multidomain Agentic AI Platform
 
 [![CI Pipeline](https://github.com/keshav-sudo/Enterprise-AI-Employee/actions/workflows/ci.yml/badge.svg)](https://github.com/keshav-sudo/Enterprise-AI-Employee/actions/workflows/ci.yml)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg?logo=fastapi)](https://fastapi.tiangolo.com)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.165+-009688.svg?logo=fastapi)](https://fastapi.tiangolo.com)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13+-3776AB.svg?logo=python)](https://python.org)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg?logo=docker)](https://docker.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
@@ -16,7 +16,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                       CYBER EMERALD WEB DASHBOARD                           │
+│                       ENTERPRISE WEB DASHBOARD                              │
 │     Universal Chat  •  Knowledge Base RAG  •  Workflows  •  Reports & Data   │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        │
@@ -59,7 +59,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 - **Conflict Prevention on Uploads:** Uploading duplicate files requires an explicit `?overwrite=true` query parameter, otherwise returning `409 Conflict`.
 - **Caller Session Isolation:** Every chat session is scoped to the sha256 hash of the caller's API key in SQLite and memory. `/sessions` lists only the caller's sessions; cross-session read or deletion attempts return `404 Not Found`.
 - **Tiered Rate Limiting:** Sliding-window rate limiters per API key returning HTTP `429 Too Many Requests` with dynamic `Retry-After` header:
-  - Standard routes (`RATE_LIMIT_PER_MIN`, default 60): chat, analytics profiling, task workflows.
+  - Standard routes (`RATE_LIMIT_PER_MIN`, default 30): chat, analytics profiling, task workflows.
   - Resource-intensive routes (`RATE_LIMIT_HEAVY_PER_MIN`, default 5): document uploads, vector rebuilds, project test runs.
 - **Restricted Test Subprocess:** `run_project_tests` strictly accepts relative paths resolving inside `<project>/tests/`, rejecting CLI flag injection (`-*`), absolute paths, and traversal segments. Output is capped at 8,000 characters with a strict 60-second execution timeout.
 - **CORS Hardening (`ALLOWED_ORIGINS`):** Origins configured via comma-separated list. Wildcard `*` is strictly forbidden from combining with `allow_credentials=True`.
@@ -80,7 +80,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 ### 5. Reliability, Startup Performance & Tool Safety
 - **Lazy Initialization:** App starts in milliseconds even without a `GEMINI_API_KEY` configured. `GET /health` reports `gemini_configured=false`; `/chat` returns HTTP 503 Service Unavailable with a clear resolution message.
 - **Fast Startup (Lazy Embedding & PyTorch):** `sentence_transformers` imports are lazy-loaded on first vector query, reducing `app.main` import time from >14s to <1s.
-- **Single-Worker Thread Concurrency:** Server runs with `--workers 1 --threads 4`. Single-process execution prevents SQLite write lock contention, while in-memory session handles are synchronized using threading locks.
+- **Single-Worker ASGI Concurrency:** Server runs with a single Uvicorn worker (`--workers 1`). Single-process execution prevents SQLite write lock contention, while in-memory session handles and rate limits are synchronized using threading locks.
 - **Persistent SQLite with WAL Mode:** `MEMORY_DB_PATH` defaults to `data/memory.db` (persistent Docker volume). Configured with `PRAGMA journal_mode=WAL` and `PRAGMA busy_timeout=5000` with automatic one-time migration from legacy paths.
 - **Tool Safety Caps & Traversal Guards:** File reads/writes capped at 1 MB. Tool output returned to the LLM truncated to 20,000 characters. All workspace, search, and code tools strictly reject absolute paths, traversal (`..`), and symlink escapes.
 - **Offline Test Double (`GEMINI_FAKE=1`):** Scriptable test double for zero-latency, quota-free CI and integration testing. Strictly forbidden in production (`ENV=production` refuses to start if `GEMINI_FAKE=1`).
@@ -88,7 +88,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 
 ---
 
-## 🛠️ Complete 38-Tool Registry
+## 🛠️ Complete 37-Tool Registry
 
 | Suite | Count | Tools |
 |---|---|---|
@@ -192,7 +192,14 @@ For full setup on AWS EC2 Ubuntu Linux with Nginx reverse proxy, Certbot SSL, sy
 
 ### 2. Docker Compose (Quickstart)
 
+First copy `.env.example` to `.env`, set a strong 32+ char `APP_API_KEY`, and on Linux hosts ensure writable bind-mount permissions for container UID `10001`:
+
 ```bash
+cp .env.example .env
+mkdir -p data workspace knowledge_base reports
+# On Linux hosts:
+sudo chown -R 10001:10001 data workspace knowledge_base reports
+
 docker compose up --build -d
 ```
 Docker Compose configures volume mounts for `workspace/`, `data/`, `knowledge_base/`, and `reports/` to preserve data across container restarts.
@@ -208,13 +215,13 @@ python scripts/smoke_test.py --base-url http://localhost:8000 --api-key your_sec
 
 ### 4. Cloud Deployment (Render / Railway / Heroku)
 - **Render:** Connect the repo. Render reads [`render.yaml`](render.yaml) automatically with starter plan, health check, and persistent disk.
-- **Railway / Heroku:** Deploys via [`Procfile`](Procfile) with Gunicorn and Uvicorn workers (`--workers 1 --threads 4`).
+- **Railway / Heroku:** Deploys via [`Procfile`](Procfile) with Gunicorn and single Uvicorn worker (`--workers 1`).
 
 ---
 
 ## 🧪 Testing & Verification
 
-The project includes **93 automated tests** with **80%+ statement coverage**, including unit tests, concurrency load tests, Playwright browser end-to-end tests, and container smoke tests:
+The project includes **167 automated tests** with **80%+ statement coverage**, including unit tests, security hardening checks, concurrency load tests, Playwright browser end-to-end tests, and container smoke tests:
 
 ```bash
 # Run the complete test suite

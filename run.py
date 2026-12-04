@@ -113,6 +113,10 @@ def validate_bind_host(host: str, env_path: Path = Path(".env")) -> None:
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     """Parse CLI arguments. Defaults host to 127.0.0.1 unless --host is passed explicitly."""
+    env_path = Path(".env")
+    default_port = int(os.getenv("PORT") or read_env_value(env_path, "PORT") or "8000")
+    default_debug = (os.getenv("DEBUG") or read_env_value(env_path, "DEBUG")).lower() in ("1", "true", "yes")
+
     parser = argparse.ArgumentParser(
         description="Enterprise AI Employee Server",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
@@ -125,20 +129,20 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.getenv("PORT", "8000")),
+        default=default_port,
         help="Port to listen on",
     )
     parser.add_argument(
         "--reload",
         action="store_true",
-        default=os.getenv("DEBUG", "").lower() in ("1", "true", "yes"),
+        default=default_debug,
         help="Enable auto-reload on code changes (development)",
     )
     parser.add_argument(
         "--workers",
         type=int,
         default=1,
-        help="Number of worker processes. Default is 1 for safe in-memory sessions and SQLite stores.",
+        help="Number of worker processes. Enforced at 1 while sessions and rate limits are in-memory.",
     )
     return parser.parse_args(argv)
 
@@ -147,6 +151,12 @@ def main(argv: Optional[list[str]] = None):
     args = parse_args(argv)
     env_path = Path(".env")
     example_path = Path(".env.example")
+
+    if args.workers > 1:
+        print(
+            f"[WARNING] --workers {args.workers} requested, but in-memory sessions/rate-limits require a single worker. Using 1 worker.",
+            file=sys.stderr,
+        )
 
     # Refuse non-loopback bind if no API key is configured
     try:
@@ -159,14 +169,16 @@ def main(argv: Optional[list[str]] = None):
     ensure_env_api_key(env_path=env_path, example_path=example_path)
 
     # Import settings after .env is prepared so Settings reads the newly generated key
-    from app.config.settings import settings
+    from app.config.settings import is_configured_gemini_key, settings
+
+    gemini_ready = is_configured_gemini_key(settings.gemini_api_key or os.getenv("GEMINI_API_KEY", ""))
 
     print("=" * 60)
     print("  Enterprise AI Employee API & Dashboard")
     print(f"  URL: http://{args.host}:{args.port}")
     print(f"  Dashboard: http://{args.host}:{args.port}/dashboard")
     print(f"  Model: {settings.gemini_model}")
-    print(f"  Gemini Configured: {'Yes' if settings.gemini_api_key else 'No (set GEMINI_API_KEY in .env)'}")
+    print(f"  Gemini Configured: {'Yes' if gemini_ready else 'No (set GEMINI_API_KEY in .env)'}")
     print("=" * 60)
 
     uvicorn.run(
@@ -174,7 +186,8 @@ def main(argv: Optional[list[str]] = None):
         host=args.host,
         port=args.port,
         reload=args.reload,
-        workers=args.workers if not args.reload else 1,
+        workers=1,
+        proxy_headers=True,
     )
 
 
