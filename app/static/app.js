@@ -270,6 +270,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (apiKeyPromptModal) {
       promptApiKeyInput.value = state.apiKey;
       modalApiKeyError.classList.add('hidden');
+      const mustAuthenticate = Boolean(state.authRequired && !state.apiKey);
+      if (btnCancelApiKey) {
+        btnCancelApiKey.classList.toggle('hidden', mustAuthenticate);
+      }
+      if (btnCloseApiKeyPrompt) {
+        btnCloseApiKeyPrompt.classList.toggle('hidden', mustAuthenticate);
+      }
       apiKeyPromptModal.classList.remove('hidden');
       promptApiKeyInput.focus();
     }
@@ -307,19 +314,105 @@ document.addEventListener('DOMContentLoaded', () => {
       .replace(/'/g, '&#39;');
   }
 
+  function renderMarkdownFallback(markdownText) {
+    const codeBlocks = [];
+    let text = String(markdownText).replace(/```([\w-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push(`<pre><code class="language-${escapeHtml(lang || 'text')}">${escapeHtml(code.trimEnd())}</code></pre>`);
+      return `@@CODE_BLOCK_${idx}@@`;
+    });
+
+    const lines = text.split(/\r?\n/);
+    const out = [];
+    let i = 0;
+
+    function formatInline(s) {
+      return escapeHtml(s)
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*(.*?)\*/g, '<em>$1</em>')
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    }
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+      const codeMatch = trimmed.match(/^@@CODE_BLOCK_(\d+)@@$/);
+      if (codeMatch) {
+        out.push(codeBlocks[Number(codeMatch[1])] || '');
+        i++;
+        continue;
+      }
+      const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (headingMatch) {
+        const level = Math.min(4, headingMatch[1].length + 1);
+        out.push(`<h${level}>${formatInline(headingMatch[2])}</h${level}>`);
+        i++;
+        continue;
+      }
+      if (
+        trimmed.startsWith('|') &&
+        i + 1 < lines.length &&
+        /^\|?[\s:|-]+\|/.test(lines[i + 1].trim())
+      ) {
+        const parseCells = row => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+        const headers = parseCells(trimmed);
+        i += 2;
+        const bodyRows = [];
+        while (i < lines.length && lines[i].trim().startsWith('|')) {
+          bodyRows.push(parseCells(lines[i]));
+          i++;
+        }
+        const ths = headers.map(h => `<th>${formatInline(h)}</th>`).join('');
+        const trs = bodyRows.map(r => `<tr>${r.map(c => `<td>${formatInline(c)}</td>`).join('')}</tr>`).join('');
+        out.push(`<table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`);
+        continue;
+      }
+      if (/^[-*]\s+/.test(trimmed)) {
+        const items = [];
+        while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+          items.push(`<li>${formatInline(lines[i].trim().replace(/^[-*]\s+/, ''))}</li>`);
+          i++;
+        }
+        out.push(`<ul>${items.join('')}</ul>`);
+        continue;
+      }
+      if (/^\d+\.\s+/.test(trimmed)) {
+        const items = [];
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          items.push(`<li>${formatInline(lines[i].trim().replace(/^\d+\.\s+/, ''))}</li>`);
+          i++;
+        }
+        out.push(`<ol>${items.join('')}</ol>`);
+        continue;
+      }
+      const paraLines = [trimmed];
+      i++;
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^(#{1,4}\s+|[-*]\s+|\d+\.\s+|@@CODE_BLOCK_|>)/.test(lines[i].trim()) &&
+        !lines[i].trim().startsWith('|')
+      ) {
+        paraLines.push(lines[i].trim());
+        i++;
+      }
+      out.push(`<p>${formatInline(paraLines.join(' '))}</p>`);
+    }
+    return out.join('\n');
+  }
+
   function sanitizeAndRenderMarkdown(markdownText) {
     if (!markdownText) return '';
     let rawHtml = '';
     if (window.marked && typeof window.marked.parse === 'function') {
       rawHtml = window.marked.parse(markdownText);
     } else {
-      // Basic paragraph/bold/code parser fallback
-      rawHtml = escapeHtml(markdownText)
-        .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*(.*?)\*/g, '<em>$1</em>')
-        .replace(/`([^`]+)`/g, '<code>$1</code>')
-        .replace(/\n\n/g, '</p><p>');
-      rawHtml = '<p>' + rawHtml + '</p>';
+      rawHtml = renderMarkdownFallback(markdownText);
     }
 
     // Enhance [n] citation markers into interactive buttons
@@ -378,7 +471,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnSavePromptKey && promptApiKeyInput) {
-      btnSavePromptKey.addEventListener('click', () => {
+      btnSavePromptKey.addEventListener('click', async () => {
         const enteredKey = promptApiKeyInput.value.trim();
         if (!enteredKey && state.authRequired) {
           if (modalApiKeyError) {
@@ -388,9 +481,37 @@ document.addEventListener('DOMContentLoaded', () => {
           promptApiKeyInput.focus();
           return;
         }
+
+        if (enteredKey) {
+          btnSavePromptKey.disabled = true;
+          btnSavePromptKey.textContent = 'Verifying...';
+          try {
+            const checkRes = await fetch('/tools', {
+              headers: { 'Authorization': 'Bearer ' + enteredKey }
+            });
+            if (checkRes.status === 401) {
+              if (modalApiKeyError) {
+                modalApiKeyError.textContent = 'Invalid API key. Check APP_API_KEY in .env (note: use APP_API_KEY, not GEMINI_API_KEY).';
+                modalApiKeyError.classList.remove('hidden');
+              }
+              promptApiKeyInput.focus();
+              return;
+            }
+          } catch (err) {
+            if (modalApiKeyError) {
+              modalApiKeyError.textContent = 'Unable to reach server to verify API key: ' + err.message;
+              modalApiKeyError.classList.remove('hidden');
+            }
+            return;
+          } finally {
+            btnSavePromptKey.disabled = false;
+            btnSavePromptKey.textContent = 'Save & Connect';
+          }
+        }
+
         setApiKey(enteredKey);
         closeApiKeyModal();
-        showToast('API key updated successfully.', 'toast-success');
+        showToast('Connected with valid API key.', 'toast-success');
         loadDashboardData();
       });
 
@@ -420,6 +541,19 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnOpenTerms) btnOpenTerms.addEventListener('click', openPrivacyModal);
     if (btnClosePrivacyTerms) btnClosePrivacyTerms.addEventListener('click', closePrivacyModal);
     if (btnDismissPrivacyTerms) btnDismissPrivacyTerms.addEventListener('click', closePrivacyModal);
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (privacyTermsModal && !privacyTermsModal.classList.contains('hidden')) {
+        closePrivacyModal();
+      } else if (
+        apiKeyPromptModal &&
+        !apiKeyPromptModal.classList.contains('hidden') &&
+        !(state.authRequired && !state.apiKey)
+      ) {
+        closeApiKeyModal();
+      }
+    });
 
     if (globalSearchInput) {
       globalSearchInput.addEventListener('keydown', (e) => {
@@ -551,6 +685,11 @@ document.addEventListener('DOMContentLoaded', () => {
   // --- SCREEN 2: ASSISTANT TASK EXECUTION CONTROLLER ---
   async function executeAssistantTask(userMessage) {
     if (!userMessage || state.isTaskRunning) return;
+    if (state.authRequired && !state.apiKey) {
+      showToast('Please enter your APP_API_KEY to run tasks.', 'toast-error');
+      openApiKeyModal();
+      return;
+    }
 
     state.isTaskRunning = true;
     state.activeTaskQuestion = userMessage;
@@ -755,7 +894,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       // Source / citation detection in search_knowledge_base
       if (tool === 'search_knowledge_base' || snippet.includes('Citation')) {
-        const citationRegex = /\[Citation\s+(\d+)\]\s+`([^`]+)`(?:\s+\|\s+Page\s+(\d+))?[^*]*\*(?:Relevance Score:\s*(\d+)%|[^*]*\*\s*\(distance:\s*([0-9.]+)\))?/gi;
+        const citationRegex = /(?:\*\*)?\[Citation\s+(\d+)\](?:\*\*)?\s+`([^`]+)`(?:\s+\|\s+Page\s+(\d+))?[^*]*(?:\*?\(Relevance Score:\s*(\d+)%|[^*]*\*\s*\(distance:\s*([0-9.]+)\))?/gi;
         let match;
         while ((match = citationRegex.exec(snippet)) !== null) {
           const num = match[1];
@@ -873,6 +1012,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const healthRes = await apiFetch('/health');
     if (healthRes.ok && healthRes.data) {
       state.authRequired = Boolean(healthRes.data.auth_required);
+      if (typeof healthRes.data.is_admin === 'boolean') {
+        applyAdminControlsVisibility(healthRes.data.is_admin);
+      }
       state.model = healthRes.data.model || 'Gemini';
       const isFake = Boolean(healthRes.data.gemini_fake);
       if (homeUsageModel) {
@@ -889,6 +1031,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 2. Fetch Available Tools (/tools)
     const toolsRes = await apiFetch('/tools');
+    if (toolsRes.status === 401) {
+      setApiKey('');
+      openApiKeyModal();
+      return;
+    }
     if (toolsRes.ok && toolsRes.data) {
       state.toolsCount = toolsRes.data.total_tools || (toolsRes.data.tools ? toolsRes.data.tools.length : 0);
       state.tools = toolsRes.data.tools || [];
@@ -931,8 +1078,13 @@ document.addEventListener('DOMContentLoaded', () => {
     // 4. Fetch Workflows (/workflows/tasks)
     const wfRes = await apiFetch('/workflows/tasks');
     if (wfRes.ok && wfRes.data) {
-      state.workflows = wfRes.data;
-      updateHomeApprovalsTile(wfRes.data);
+      const taskList = normalizeTasksData(wfRes.data);
+      const tasksMap = {};
+      taskList.forEach(t => {
+        tasksMap[t.task_id] = t;
+      });
+      state.workflows = tasksMap;
+      updateHomeApprovalsTile(taskList);
     }
 
     // 5. Fetch Sessions (/sessions)
@@ -943,22 +1095,23 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function updateHomeApprovalsTile(tasksMap) {
-    const tasks = Object.entries(tasksMap || {});
-    const pendingTasks = tasks.filter(([_, t]) => (t.status || '').toLowerCase() === 'pending_approval' || (t.status || '').toLowerCase() === 'pending');
-    
+  function updateHomeApprovalsTile(tasksInput) {
+    const taskList = normalizeTasksData(tasksInput);
+    const pendingStatuses = new Set(['pending_approval', 'awaiting_approval', 'pending', 'initialized']);
+    const pendingTasks = taskList.filter(t => pendingStatuses.has((t.status || '').toLowerCase()));
+
     state.pendingApprovalsCount = pendingTasks.length;
 
     if (homeApprovalBadge) homeApprovalBadge.textContent = String(pendingTasks.length);
     if (navApprovalsBadge) navApprovalsBadge.textContent = String(pendingTasks.length);
-    if (homeUsageWorkflows) homeUsageWorkflows.textContent = String(tasks.length);
+    if (homeUsageWorkflows) homeUsageWorkflows.textContent = String(taskList.length);
 
     if (pendingTasks.length > 0) {
-      const [firstTaskId, firstTask] = pendingTasks[0];
+      const firstTask = pendingTasks[0];
       if (homeApprovalEmpty) homeApprovalEmpty.classList.add('hidden');
       if (homeApprovalPreview) {
         homeApprovalPreview.classList.remove('hidden');
-        if (homePreviewTaskId) homePreviewTaskId.textContent = '#' + firstTaskId;
+        if (homePreviewTaskId) homePreviewTaskId.textContent = '#' + firstTask.task_id;
         if (homePreviewDescription) homePreviewDescription.textContent = firstTask.goal || 'Approval required for proposed action.';
       }
     } else {
@@ -1006,11 +1159,31 @@ document.addEventListener('DOMContentLoaded', () => {
       btnResume.type = 'button';
       btnResume.className = 'btn-activity-resume';
       btnResume.textContent = 'Resume';
-      btnResume.addEventListener('click', () => {
+      btnResume.addEventListener('click', async () => {
         state.sessionId = sessId;
         showScreen('assistant');
         updateAssistantSessionDisplay();
-        executeAssistantTask('Resume session context inspection');
+        const histRes = await apiFetch(`/chat/${encodeURIComponent(sessId)}/history`);
+        if (histRes.ok && histRes.data && Array.isArray(histRes.data.history)) {
+          const history = histRes.data.history;
+          if (history.length === 0) {
+            clearAssistantScreen();
+            showToast('Session loaded (no saved messages yet).', 'toast-info');
+            return;
+          }
+          const lastUser = [...history].reverse().find(m => m.role === 'user');
+          const lastModel = [...history].reverse().find(m => m.role === 'model');
+          if (assistantTaskQuestion) {
+            assistantTaskQuestion.textContent = lastUser ? lastUser.text : `Session ${sessId}`;
+          }
+          if (assistantPlanStatus) assistantPlanStatus.textContent = 'Loaded';
+          if (assistantResultBody) {
+            const transcriptMd = history
+              .map(m => `**${m.role === 'user' ? 'User' : 'Assistant'}:** ${m.text}`)
+              .join('\n\n---\n\n');
+            assistantResultBody.innerHTML = sanitizeAndRenderMarkdown(lastModel ? lastModel.text : transcriptMd);
+          }
+        }
       });
 
       item.appendChild(info);
@@ -1157,7 +1330,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const s = (task.status || '').toLowerCase();
       if (s === 'pending_approval' || s === 'awaiting_approval' || s === 'pending' || s === 'initialized') {
         pendingCount++;
-      } else if (s === 'approved' || s === 'in_progress' || s === 'completed') {
+      } else if (s === 'approved' || s === 'in_progress' || s === 'completed' || s === 'verified') {
         approvedCount++;
       } else if (s === 'rejected') {
         rejectedCount++;
@@ -1184,7 +1357,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return s === 'pending_approval' || s === 'awaiting_approval' || s === 'pending' || s === 'initialized';
       }
       if (currentApprovalsFilter === 'approved') {
-        return s === 'approved' || s === 'in_progress' || s === 'completed';
+        return s === 'approved' || s === 'in_progress' || s === 'completed' || s === 'verified';
       }
       if (currentApprovalsFilter === 'rejected') {
         return s === 'rejected';
@@ -1204,8 +1377,8 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    // Default select first item if none or invalid
-    if (!selectedWorkflowId || !state.workflows[selectedWorkflowId]) {
+    // Default select first visible filtered item if current selection is absent
+    if (!selectedWorkflowId || !filtered.some(t => t.task_id === selectedWorkflowId)) {
       selectedWorkflowId = filtered[0].task_id;
     }
 
@@ -1219,7 +1392,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const s = (task.status || 'pending').toLowerCase();
       let statusClass = 'attention';
       let statusLabel = 'Pending';
-      if (s === 'approved' || s === 'in_progress' || s === 'completed') {
+      if (s === 'approved' || s === 'in_progress' || s === 'completed' || s === 'verified') {
         statusClass = 'success';
         statusLabel = s.toUpperCase();
       } else if (s === 'rejected') {
@@ -1236,9 +1409,16 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="approval-item-time">${escapeHtml(task.created_at || 'Just now')}</div>
       `;
 
-      item.addEventListener('click', () => {
+      const selectItem = () => {
         selectedWorkflowId = taskId;
         renderApprovalsList();
+      };
+      item.addEventListener('click', selectItem);
+      item.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          selectItem();
+        }
       });
 
       approvalsItemsList.appendChild(item);
@@ -1263,7 +1443,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let wf = task;
 
     if (res.ok && res.data) {
-      wf = res.data.workflow || res.data;
+      wf = res.data.details || res.data.workflow || res.data;
       task = { ...task, ...wf };
       state.workflows[taskId] = task;
     }
@@ -1274,7 +1454,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const s = (task.status || 'pending').toLowerCase();
     let statusClass = 'attention';
-    if (s === 'approved' || s === 'in_progress' || s === 'completed') {
+    if (s === 'approved' || s === 'in_progress' || s === 'completed' || s === 'verified') {
       statusClass = 'success';
     } else if (s === 'rejected') {
       statusClass = '';
@@ -1294,10 +1474,11 @@ document.addEventListener('DOMContentLoaded', () => {
         steps.forEach(st => {
           const tr = document.createElement('tr');
           const requiresAppr = st.requires_approval;
+          const stepDone = st.status === 'done' || st.status === 'completed' || st.status === 'approved';
           tr.innerHTML = `
             <td class="font-mono">${escapeHtml(st.step_id || '-')}</td>
             <td><strong>${escapeHtml(st.title || '')}</strong></td>
-            <td><span class="status-tag ${st.status === 'done' ? 'success' : 'attention'}">${escapeHtml(st.status || 'pending')}</span></td>
+            <td><span class="status-tag ${stepDone ? 'success' : 'attention'}">${escapeHtml(st.status || 'pending')}</span></td>
             <td><span class="task-badge">${requiresAppr ? 'Requires Review' : 'Automated'}</span></td>
           `;
           detailStepsTbody.appendChild(tr);
@@ -1474,13 +1655,16 @@ document.addEventListener('DOMContentLoaded', () => {
     libDocsTbody.innerHTML = '';
 
     if (!docs || docs.length === 0) {
+      const uploadHint = state.isAdmin
+        ? 'Upload your first document (.md, .txt, .pdf, .docx, or .csv) above to enable grounded answers and citations.'
+        : 'Ask an administrator to upload documents (.md, .txt, .pdf, .docx, or .csv) to populate the library.';
       libDocsTbody.innerHTML = `
         <tr>
           <td colspan="4" class="empty-table-cell">
             <div class="library-empty-state" id="lib-empty-state">
               <p class="empty-state-title">Your library is empty</p>
-              <p class="subtext">Upload your first document (.md, .txt, .pdf, .docx, or .csv) above to enable grounded answers and citations.</p>
-              <button type="button" class="btn-primary-sm" id="btn-lib-empty-upload">Upload First Document</button>
+              <p class="subtext">${uploadHint}</p>
+              <button type="button" class="btn-primary-sm admin-only${state.isAdmin ? '' : ' hidden'}" id="btn-lib-empty-upload">Upload First Document</button>
             </div>
           </td>
         </tr>
@@ -1527,70 +1711,54 @@ document.addEventListener('DOMContentLoaded', () => {
     formData.append('file', selectedUploadFile);
 
     const url = `/knowledge-base/upload${overwrite ? '?overwrite=true' : ''}`;
-    const headers = getAuthHeaders();
 
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: formData
-      });
+    const res = await apiFetch(url, {
+      method: 'POST',
+      body: formData
+    });
 
-      if (btnLibUploadConfirm) {
-        btnLibUploadConfirm.disabled = false;
-        btnLibUploadConfirm.textContent = 'Upload & Rebuild';
-      }
-
-      if (res.status === 409) {
-        // File already exists conflict
-        if (libUploadStatus) {
-          libUploadStatus.innerHTML = `
-            <div class="modal-hint" style="color: var(--attention);">
-              File <code>${escapeHtml(selectedUploadFile.name)}</code> already exists in knowledge base.
-              <button type="button" class="btn-primary-sm" id="btn-force-overwrite" style="margin-left: 10px;">Overwrite</button>
-            </div>
-          `;
-          const btnForce = document.getElementById('btn-force-overwrite');
-          if (btnForce) {
-            btnForce.addEventListener('click', () => performUpload(true));
-          }
-        }
-        return;
-      }
-
-      if (res.status === 403) {
-        showToast('Access denied (403): Admin permissions required to upload.', 'toast-attention');
-        if (libUploadStatus) {
-          libUploadStatus.innerHTML = '<span style="color: var(--danger);">Upload forbidden: Admin key required.</span>';
-        }
-        return;
-      }
-
-      if (res.status === 429) {
-        const retryAfter = res.headers.get('Retry-After') || '60';
-        showToast(`Upload rate limit reached (429). Retry after ${retryAfter}s.`, 'toast-attention');
-        return;
-      }
-
-      if (!res.ok) {
-        const errText = await res.text();
-        showToast(`Upload failed (${res.status})`, 'toast-error');
-        if (libUploadStatus) {
-          libUploadStatus.innerHTML = `<span style="color: var(--danger);">${escapeHtml(errText.slice(0, 80))}</span>`;
-        }
-        return;
-      }
-
-      showToast(`Document "${selectedUploadFile.name}" uploaded and indexed successfully.`, 'toast-success');
-      resetUploadZone();
-      await refreshLibrary();
-    } catch (err) {
-      if (btnLibUploadConfirm) {
-        btnLibUploadConfirm.disabled = false;
-        btnLibUploadConfirm.textContent = 'Upload & Rebuild';
-      }
-      showToast('Upload network error: ' + err.message, 'toast-error');
+    if (btnLibUploadConfirm) {
+      btnLibUploadConfirm.disabled = false;
+      btnLibUploadConfirm.textContent = 'Upload & Rebuild';
     }
+
+    if (res.status === 409) {
+      if (libUploadStatus) {
+        libUploadStatus.innerHTML = `
+          <div class="modal-hint" style="color: var(--attention);">
+            File <code>${escapeHtml(selectedUploadFile.name)}</code> already exists in knowledge base.
+            <button type="button" class="btn-primary-sm" id="btn-force-overwrite" style="margin-left: 10px;">Overwrite</button>
+          </div>
+        `;
+        const btnForce = document.getElementById('btn-force-overwrite');
+        if (btnForce) {
+          btnForce.addEventListener('click', () => performUpload(true));
+        }
+      }
+      return;
+    }
+
+    if (res.status === 403) {
+      if (libUploadStatus) {
+        libUploadStatus.innerHTML = '<span style="color: var(--danger);">Upload forbidden: Admin key required.</span>';
+      }
+      return;
+    }
+
+    if (!res.ok) {
+      if (res.status !== 401 && res.status !== 429 && res.status !== 0) {
+        const msg = res.detail || `Upload failed (${res.status})`;
+        showToast(msg, 'toast-error');
+        if (libUploadStatus) {
+          libUploadStatus.innerHTML = `<span style="color: var(--danger);">${escapeHtml(String(msg).slice(0, 120))}</span>`;
+        }
+      }
+      return;
+    }
+
+    showToast(`Document "${selectedUploadFile.name}" uploaded and indexed successfully.`, 'toast-success');
+    resetUploadZone();
+    await refreshLibrary();
   }
 
   async function triggerIndexRebuild() {
@@ -1633,6 +1801,7 @@ document.addEventListener('DOMContentLoaded', () => {
     showScreen,
     showToast,
     escapeHtml,
+    sanitizeAndRenderMarkdown,
     loadDashboardData,
     setApiKey
   };

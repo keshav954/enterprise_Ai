@@ -97,7 +97,11 @@ def test_screen_1_home_loads_and_calls_endpoints(browser_context, live_server_ur
     """
     page = browser_context.new_page()
     calls = []
+    failed_http = []
+    page_errors = []
     page.on("request", lambda req: calls.append(req.url))
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on("response", lambda resp: failed_http.append((resp.status, resp.url)) if resp.status >= 400 and resp.url.startswith(live_server_url) else None)
 
     page.goto(f"{live_server_url}/dashboard")
     page.wait_for_selector(".tile-hero", timeout=8000)
@@ -119,7 +123,49 @@ def test_screen_1_home_loads_and_calls_endpoints(browser_context, live_server_ur
     assert "/knowledge-base/stats" in call_str
     assert "/workflows/tasks" in call_str
     assert "/sessions" in call_str
+    assert failed_http == []
+    assert page_errors == []
 
+    page.close()
+
+
+def test_markdown_rendering_and_home_workflow_counts(browser_context, live_server_url):
+    """Home displays real workflow counts/pending alerts and Markdown tables/headings render cleanly."""
+    page = browser_context.new_page()
+
+    # Pre-create 1 workflow in awaiting_approval state
+    plan_res = page.request.post(
+        f"{live_server_url}/workflows/plan",
+        data=json.dumps({"goal": "Review quarterly financial ledger"}),
+        headers={"Content-Type": "application/json"},
+    )
+    task_id = plan_res.json()["task_id"]
+    page.request.post(
+        f"{live_server_url}/workflows/tasks/{task_id}/approval-request",
+        data=json.dumps({"action_description": "Publish Q4 ledger summary"}),
+        headers={"Content-Type": "application/json"},
+    )
+
+    page.goto(f"{live_server_url}/dashboard")
+    page.wait_for_selector("#home-usage-workflows", timeout=8000)
+    page.wait_for_function(
+        "() => document.getElementById('home-approval-badge') && Number(document.getElementById('home-approval-badge').textContent) >= 1",
+        timeout=8000,
+    )
+
+    tasks_list = page.request.get(f"{live_server_url}/workflows/tasks").json()["tasks"]
+    assert int(page.locator("#home-usage-workflows").inner_text()) == len(tasks_list)
+    assert page.locator("#home-preview-task-id").inner_text() == f"#{task_id}"
+
+    # Verify Markdown table + heading + code block rendering inside sanitizeAndRenderMarkdown
+    page.locator("#tab-assistant").click()
+    rendered_html = page.evaluate("""() => {
+        const md = "## Summary\\n\\n| Metric | Value |\\n|---|---|\\n| Revenue | 100 |\\n\\n```python\\nprint(1)\\n```";
+        return window.AppUI.sanitizeAndRenderMarkdown(md);
+    }""")
+    assert "<h" in rendered_html
+    assert "<table>" in rendered_html
+    assert "<pre><code" in rendered_html
     page.close()
 
 
@@ -172,6 +218,13 @@ def test_screen_3_approvals_loads_and_calls_workflows(browser_context, live_serv
     assert "active" in (page.locator("#screen-approvals").get_attribute("class") or "")
     assert page.locator(".filter-pill").count() == 4
     assert page.locator("#detail-task-goal").inner_text() != ""
+    # Verify steps & audit logs actually render from /workflows/tasks/{id} details payload
+    page.wait_for_function(
+        "() => !document.getElementById('detail-steps-tbody').innerText.includes('No steps declared')",
+        timeout=8000,
+    )
+    assert page.locator("#detail-steps-tbody tr").count() >= 1
+    assert "No audit entries recorded yet" not in page.locator("#detail-audit-list").inner_text()
 
     page.close()
 
@@ -198,15 +251,31 @@ def test_screen_4_library_loads_and_calls_knowledge_base(browser_context, live_s
 
 
 def test_dashboard_prompts_for_api_key_on_first_load(browser_context, live_server_url, monkeypatch):
-    """When APP_API_KEY is configured, dashboard must prompt for the key on first load."""
+    """When APP_API_KEY is configured, dashboard must prompt for and validate the key on first load."""
     from app.config.settings import settings
 
-    monkeypatch.setattr(settings, "app_api_key", "test-first-run-key-1234567890123456")
+    valid_key = "test-first-run-key-1234567890123456"
+    monkeypatch.setattr(settings, "app_api_key", valid_key)
     page = browser_context.new_page()
     page.goto(f"{live_server_url}/dashboard")
 
     modal = page.locator("#api-key-prompt-modal")
     modal.wait_for(state="visible", timeout=8000)
     assert "hidden" not in (modal.get_attribute("class") or "")
+    assert "hidden" in (page.locator("#btn-cancel-api-key").get_attribute("class") or "")
+
+    # Invalid key stays on modal and displays inline error
+    page.locator("#prompt-api-key-input").fill("wrong-key")
+    page.locator("#btn-save-prompt-key").click()
+    err_box = page.locator("#modal-api-key-error")
+    err_box.wait_for(state="visible", timeout=5000)
+    assert "Invalid API key" in err_box.inner_text()
+    assert "hidden" not in (modal.get_attribute("class") or "")
+
+    # Valid key verifies against /tools, closes modal, and loads tools count
+    page.locator("#prompt-api-key-input").fill(valid_key)
+    with page.expect_response(lambda res: "/tools" in res.url and res.status == 200, timeout=8000):
+        page.locator("#btn-save-prompt-key").click()
+    modal.wait_for(state="hidden", timeout=5000)
 
     page.close()

@@ -2075,3 +2075,50 @@ h1, h2, h3, h4, h5, h6 {
 .btn-link:hover {
   color: var(--accent);
 }
+
+/* Error, Loading, and Rendered Markdown Elements */
+.modal-error {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  background-color: rgba(220, 38, 38, 0.08);
+  color: var(--danger, #b91c1c);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.result-error-banner {
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  background-color: rgba(220, 38, 38, 0.08);
+  color: var(--danger, #b91c1c);
+}
+
+.prose-loading-indicator {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background-color: var(--surface-alt);
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.prose-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12px 0;
+  font-size: 0.9rem;
+}
+
+.prose-body th,
+.prose-body td {
+  border: 1px solid var(--rule);
+  padding: 8px 10px;
+  text-align: left;
+}
+
+.prose-body th {
+  background-color: var(--surface-alt);
+  font-weight: 600;
+}

@@ -64,6 +64,12 @@ def _isolate_test_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("SEED_SAMPLE_DATA", "0")
     monkeypatch.setattr(settings, "app_api_key", "")
     monkeypatch.delenv("APP_API_KEY", raising=False)
+    monkeypatch.setattr(settings, "app_admin_keys", "")
+    monkeypatch.delenv("APP_ADMIN_KEYS", raising=False)
+
+    from app.security.guard import reset_rate_limits
+
+    reset_rate_limits()
 
 
 @pytest.fixture

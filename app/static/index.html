@@ -11,8 +11,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
   
-  <!-- DOMPurify for XSS Protection (with SRI integrity check) -->
+  <!-- DOMPurify & Marked for Safe Markdown Rendering -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.9/purify.min.js" integrity="sha384-3HPB1XT51W3gGRxAmZ+qbZwRpRlFQL632y8x+adAqCr4Wp3TaWwCLSTAJJKbyWEK" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   
   <!-- Critical Inline Styles to prevent SVG expansion / FOUC -->
   <style>
@@ -25,9 +26,13 @@
     .btn-arrow, .icon-plan, .icon-refresh { width: 16px !important; height: 16px !important; max-width: 16px !important; }
   </style>
 
-  <!-- Main Stylesheet (with relative fallback for file:// protocol) -->
-  <link rel="stylesheet" href="/static/style.css">
-  <link rel="stylesheet" href="style.css">
+  <!-- Main Stylesheet (with relative fallback only for file:// protocol) -->
+  <link rel="stylesheet" href="/static/style.css?v=2">
+  <script>
+    if (window.location.protocol === 'file:') {
+      document.write('<link rel="stylesheet" href="style.css">');
+    }
+  </script>
 </head>
 <body>
   <!-- File Protocol Warning Banner -->
@@ -440,7 +445,7 @@
             </div>
             <div class="lib-stat-card">
               <span class="lib-stat-label">Index Embedding Dimension</span>
-              <span class="lib-stat-number font-mono">768</span>
+              <span class="lib-stat-number font-mono">384</span>
             </div>
             <div class="lib-stat-card admin-only" id="lib-stat-admin-card">
               <span class="lib-stat-label">Access Level</span>
@@ -536,7 +541,7 @@
         <div class="modal-header">
           <div class="modal-title-group">
             <h3 class="modal-title" id="modal-api-title">API Key Authentication</h3>
-            <span class="subtext">Enter your Enterprise AI Employee API key to authorize requests.</span>
+            <span class="subtext">Enter your server <code>APP_API_KEY</code> from <code>.env</code> or startup output to authorize requests.</span>
           </div>
           <button type="button" class="btn-icon" id="btn-close-api-key-prompt" aria-label="Close dialog">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -546,12 +551,12 @@
         </div>
         
         <div class="modal-body">
-          <label for="prompt-api-key-input" class="form-label">Bearer API Key</label>
+          <label for="prompt-api-key-input" class="form-label">Server Access Key (APP_API_KEY)</label>
           <div class="input-with-button">
-            <input type="password" id="prompt-api-key-input" class="form-input font-mono" placeholder="your_secret_api_key_here" autocomplete="off" />
+            <input type="password" id="prompt-api-key-input" class="form-input font-mono" placeholder="Paste APP_API_KEY here" autocomplete="off" />
             <button type="button" class="btn-outline-sm" id="btn-toggle-key-visibility" aria-label="Toggle password visibility">Show</button>
           </div>
-          <p class="modal-hint">Key is kept in <code>sessionStorage</code> only and never transmitted to external trackers.</p>
+          <p class="modal-hint">Use your server <code>APP_API_KEY</code> (not your <code>GEMINI_API_KEY</code>). Kept in <code>sessionStorage</code> only and never transmitted to external trackers.</p>
           <div class="modal-error hidden" id="modal-api-key-error" role="alert"></div>
         </div>
 
@@ -596,7 +601,7 @@
   </div>
 
   <!-- Main Controller Script -->
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2"></script>
   <script>
     if (window.location.protocol === 'file:') {
       document.write('<script src="app.js"><\/script>');

@@ -206,6 +206,8 @@ async def request_id_and_logging_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    if request.url.path.startswith("/static/") and "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "no-cache"
 
     # Safe structured access log - never log Authorization headers, keys, or message bodies
     logger.info(
@@ -257,7 +259,7 @@ async def home(request: Request):
     """
     accept = request.headers.get("accept", "")
     if "text/html" in accept:
-        return FileResponse(str(STATIC_DIR / "index.html"))
+        return FileResponse(str(STATIC_DIR / "index.html"), headers={"Cache-Control": "no-cache"})
 
     # For API clients asking for JSON, verify auth
     await verify_api_key(request, request.headers.get("Authorization"))
@@ -275,41 +277,56 @@ async def home(request: Request):
     }
 
 
-def _is_authenticated_caller(request: Request) -> bool:
-    """Return True if the request presents a valid Bearer token matching configured API keys."""
-    valid_keys = settings.api_keys
+def _get_authenticated_key(request: Request) -> str | None:
+    """Return matched API key string if caller presented valid Bearer token, else None."""
+    valid_keys = settings.all_api_keys
     if not valid_keys:
-        return False
+        return None
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
-        return False
+        return None
     provided_key = auth[7:].strip()
-    return any(secrets.compare_digest(provided_key, vk) for vk in valid_keys)
+    for vk in valid_keys:
+        if secrets.compare_digest(provided_key, vk):
+            return provided_key
+    return None
+
+
+def _is_authenticated_caller(request: Request) -> bool:
+    """Return True if the request presents a valid Bearer token matching configured API keys."""
+    return _get_authenticated_key(request) is not None
 
 
 @app.get("/health")
 def health_check(request: Request):
     """Health check endpoint for Docker / load-balancer probes and monitoring (auth exempt).
-    Model name is only disclosed to authenticated callers.
+    Model name and caller admin status are only disclosed to authenticated callers.
     """
     has_real_key = is_configured_gemini_key(settings.gemini_api_key or os.getenv("GEMINI_API_KEY", ""))
     is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").lower() in ("1", "true", "yes")
+    auth_required = bool(settings.all_api_keys)
     payload = {
         "status": "healthy",
         "version": app.version,
         "gemini_configured": has_real_key,
         "gemini_fake": is_fake,
-        "auth_required": bool(settings.all_api_keys),
+        "auth_required": auth_required,
     }
-    if _is_authenticated_caller(request):
+    matched_key = _get_authenticated_key(request)
+    if matched_key is not None:
+        from app.security.guard import is_admin_key_string
+
         payload["model"] = settings.gemini_model
+        payload["is_admin"] = is_admin_key_string(matched_key)
+    elif not auth_required and settings.env.strip().lower() == "development":
+        payload["is_admin"] = True
     return payload
 
 
 @app.get("/dashboard")
 def dashboard():
     """Serves static dashboard HTML (auth exempt, frontend prompts for API key)."""
-    return FileResponse(str(STATIC_DIR / "index.html"))
+    return FileResponse(str(STATIC_DIR / "index.html"), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/.well-known/security.txt", include_in_schema=False)
