@@ -69,13 +69,18 @@ def extract_pdf_pages(file_path: Path) -> list[dict[str, Any]]:
 
 
 def extract_docx_text(file_path: Path) -> str:
-    """Extract text from Word .docx file using python-docx."""
+    """Extract text from Word .docx paragraphs and tables using python-docx."""
     try:
         from docx import Document
 
         doc = Document(str(file_path))
-        paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
-        return "\n\n".join(paragraphs)
+        parts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+        for table in getattr(doc, "tables", []):
+            for row in table.rows:
+                row_cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                if row_cells:
+                    parts.append(" | ".join(row_cells))
+        return "\n\n".join(parts)
     except Exception as exc:
         logger.warning("Failed to extract DOCX %s: %s", file_path, exc)
         return ""
@@ -92,7 +97,8 @@ def extract_csv_text(file_path: Path) -> str:
                 lines.append(f"Columns: {', '.join(headers)}")
             for row_idx, row in enumerate(reader, start=1):
                 if row_idx > 100:  # Cap at first 100 rows for vector summary
-                    lines.append(f"... and {row_idx} more rows in dataset.")
+                    remaining_rows = 1 + sum(1 for _ in reader)
+                    lines.append(f"... and {remaining_rows} more rows in dataset.")
                     break
                 if headers and len(row) == len(headers):
                     row_desc = ", ".join(f"{h}: {val}" for h, val in zip(headers, row) if val)
@@ -156,6 +162,9 @@ def build_documents() -> list[dict[str, Any]]:
 
             elif ext == ".csv":
                 csv_text = extract_csv_text(file_path)
+                if csv_text.startswith("Error reading CSV:"):
+                    logger.warning("Skipping invalid CSV %s: %s", file_path, csv_text)
+                    continue
                 chunks = split_text(csv_text)
                 for chunk in chunks:
                     documents.append({

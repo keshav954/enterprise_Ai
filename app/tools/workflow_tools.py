@@ -3,19 +3,72 @@ Workflow Engine Tools for Enterprise AI Employee:
 Plan → Execute → Verify Agentic Orchestration with Human Approval Gates.
 Also includes developer execution tools (safe test runner & failure summarizer).
 """
+import copy
 import subprocess
 import sys
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
+from app.memory import memory_service
 from app.tools.workspace_tools import get_current_key_hash
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
-# In-memory store with persistence capability
+# Thread-safe workflow registry backed by SQLite persistence
+_workflows_lock = threading.RLock()
 _WORKFLOWS: Dict[str, Dict[str, Any]] = {}
+_loaded_db_path: Optional[Path] = None
+
+
+def _ensure_workflows_loaded() -> None:
+    """Load persisted workflows from active SQLite DB, refreshing if DB path changed."""
+    global _loaded_db_path
+    with _workflows_lock:
+        active_db = memory_service._current_db_path
+        if _loaded_db_path != active_db:
+            _WORKFLOWS.clear()
+            try:
+                _WORKFLOWS.update(memory_service.load_workflow_records())
+            except Exception:
+                pass
+            _loaded_db_path = active_db
+
+
+def _persist_workflow_locked(wf: Dict[str, Any]) -> None:
+    try:
+        memory_service.save_workflow_record(wf)
+    except Exception:
+        pass
+
+
+def get_workflow_copy(task_id: str, key_hash: str) -> Optional[Dict[str, Any]]:
+    """Return a deep copy of a workflow record if owned by key_hash."""
+    _ensure_workflows_loaded()
+    with _workflows_lock:
+        wf = _WORKFLOWS.get(task_id)
+        if not wf or wf.get("key_hash") != key_hash:
+            return None
+        return copy.deepcopy(wf)
+
+
+def list_workflows_for_caller(key_hash: str) -> List[Dict[str, Any]]:
+    """Return thread-safe workflow summary dicts for key_hash."""
+    _ensure_workflows_loaded()
+    with _workflows_lock:
+        return [
+            {
+                "task_id": tid,
+                "goal": wf["goal"],
+                "status": wf["status"],
+                "created_at": wf["created_at"],
+                "total_steps": len(wf.get("steps", [])),
+            }
+            for tid, wf in _WORKFLOWS.items()
+            if wf.get("key_hash") == key_hash
+        ]
 
 
 class TaskPlanResult(str):
@@ -106,7 +159,10 @@ def create_task_plan(goal: str, proposed_steps: str = "") -> TaskPlanResult:
         "logs": [f"[{datetime.now().strftime('%H:%M:%S')}] Workflow initialized for goal: {goal.strip()}"],
         "plan": plan_text,
     }
-    _WORKFLOWS[task_id] = workflow_record
+    with _workflows_lock:
+        _ensure_workflows_loaded()
+        _WORKFLOWS[task_id] = workflow_record
+        _persist_workflow_locked(workflow_record)
 
     return TaskPlanResult(task_id, plan_text)
 
@@ -116,11 +172,14 @@ def get_task_status(task_id: str) -> str:
     Check the live execution progress, approvals, and logs of an active workflow.
     Restricted to the caller's own workflows.
     """
+    _ensure_workflows_loaded()
     current_hash = get_current_key_hash()
-    wf = _WORKFLOWS.get(task_id)
-    if not wf or wf.get("key_hash") != current_hash:
-        user_tasks = [tid for tid, item in _WORKFLOWS.items() if item.get("key_hash") == current_hash]
-        return f"Workflow `{task_id}` not found. Available tasks: {', '.join(user_tasks) or 'None'}."
+    with _workflows_lock:
+        wf = _WORKFLOWS.get(task_id)
+        if not wf or wf.get("key_hash") != current_hash:
+            user_tasks = [tid for tid, item in _WORKFLOWS.items() if item.get("key_hash") == current_hash]
+            return f"Workflow `{task_id}` not found. Available tasks: {', '.join(user_tasks) or 'None'}."
+        wf = copy.deepcopy(wf)
 
     output = [
         f"### 📊 Workflow Status: `{task_id}`",
@@ -149,13 +208,17 @@ def request_task_approval(task_id: str, action_description: str) -> str:
     (e.g. file deletion, database updates, email sending).
     Restricted to caller's own workflows.
     """
-    wf = _WORKFLOWS.get(task_id)
-    if not wf or wf.get("key_hash") != get_current_key_hash():
-        return f"Workflow `{task_id}` not found."
+    _ensure_workflows_loaded()
+    caller_hash = get_current_key_hash()
+    with _workflows_lock:
+        wf = _WORKFLOWS.get(task_id)
+        if not wf or wf.get("key_hash") != caller_hash:
+            return f"Workflow `{task_id}` not found."
 
-    wf["status"] = "awaiting_approval"
-    wf["human_approved"] = False
-    wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Approval requested for action: {action_description}")
+        wf["status"] = "awaiting_approval"
+        wf["human_approved"] = False
+        wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Approval requested for action: {action_description}")
+        _persist_workflow_locked(wf)
 
     return (
         f"⚠️ **Human Approval Required for Workflow `{task_id}`**\n\n"
@@ -167,14 +230,16 @@ def request_task_approval(task_id: str, action_description: str) -> str:
 
 def has_active_human_approval(key_hash: str) -> bool:
     """Return True only if caller has an explicitly human-approved active workflow."""
-    for wf in reversed(list(_WORKFLOWS.values())):
-        if wf.get("key_hash") != key_hash:
-            continue
-        if wf.get("status") == "rejected":
-            return False
-        if wf.get("human_approved") is True and wf.get("status") in ("in_progress", "approved", "verified"):
-            return True
-    return False
+    _ensure_workflows_loaded()
+    with _workflows_lock:
+        for wf in reversed(list(_WORKFLOWS.values())):
+            if wf.get("key_hash") != key_hash:
+                continue
+            if wf.get("status") == "rejected":
+                return False
+            if wf.get("human_approved") is True and wf.get("status") in ("in_progress", "approved", "verified"):
+                return True
+        return False
 
 
 def approve_task_step(task_id: str, approved: bool = True) -> str:
@@ -182,26 +247,31 @@ def approve_task_step(task_id: str, approved: bool = True) -> str:
     Record human approval or rejection for a pending consequential workflow action.
     Restricted to caller's own workflows and exposed only via HTTP endpoints.
     """
-    wf = _WORKFLOWS.get(task_id)
-    if not wf or wf.get("key_hash") != get_current_key_hash():
-        return f"Workflow `{task_id}` not found."
+    _ensure_workflows_loaded()
+    caller_hash = get_current_key_hash()
+    with _workflows_lock:
+        wf = _WORKFLOWS.get(task_id)
+        if not wf or wf.get("key_hash") != caller_hash:
+            return f"Workflow `{task_id}` not found."
 
-    if approved:
-        wf["status"] = "in_progress"
-        wf["human_approved"] = True
-        for st in wf.get("steps", []):
-            if st.get("requires_approval") and st.get("status") in ("pending", "rejected"):
-                st["status"] = "approved"
-        wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Human approval GRANTED.")
-        return f"✓ Approval GRANTED for workflow `{task_id}`. Proceeding with execution."
-    else:
-        wf["status"] = "rejected"
-        wf["human_approved"] = False
-        for st in wf.get("steps", []):
-            if st.get("requires_approval") and st.get("status") == "pending":
-                st["status"] = "rejected"
-        wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Human approval DENIED.")
-        return f"❌ Approval REJECTED for workflow `{task_id}`. Action aborted."
+        if approved:
+            wf["status"] = "in_progress"
+            wf["human_approved"] = True
+            for st in wf.get("steps", []):
+                if st.get("requires_approval") and st.get("status") in ("pending", "rejected"):
+                    st["status"] = "approved"
+            wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Human approval GRANTED.")
+            _persist_workflow_locked(wf)
+            return f"✓ Approval GRANTED for workflow `{task_id}`. Proceeding with execution."
+        else:
+            wf["status"] = "rejected"
+            wf["human_approved"] = False
+            for st in wf.get("steps", []):
+                if st.get("requires_approval") and st.get("status") == "pending":
+                    st["status"] = "rejected"
+            wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Human approval DENIED.")
+            _persist_workflow_locked(wf)
+            return f"❌ Approval REJECTED for workflow `{task_id}`. Action aborted."
 
 
 def verify_task_result(task_id: str, verification_criteria: str) -> str:
@@ -210,29 +280,35 @@ def verify_task_result(task_id: str, verification_criteria: str) -> str:
     Refuses rejected or unapproved workflows requiring human approval.
     Restricted to caller's own workflows.
     """
-    wf = _WORKFLOWS.get(task_id)
-    if not wf or wf.get("key_hash") != get_current_key_hash():
-        return f"Workflow `{task_id}` not found."
+    _ensure_workflows_loaded()
+    caller_hash = get_current_key_hash()
+    with _workflows_lock:
+        wf = _WORKFLOWS.get(task_id)
+        if not wf or wf.get("key_hash") != caller_hash:
+            return f"Workflow `{task_id}` not found."
 
-    if wf.get("status") == "rejected":
-        return f"❌ Cannot verify workflow `{task_id}`: workflow approval was REJECTED."
-    if wf.get("status") == "awaiting_approval":
-        return f"⚠️ Cannot verify workflow `{task_id}`: human approval is still pending."
-    if any(st.get("requires_approval") for st in wf.get("steps", [])) and not wf.get("human_approved"):
-        return f"⚠️ Cannot verify workflow `{task_id}`: steps requiring human approval have not been approved."
+        if wf.get("status") == "rejected":
+            return f"❌ Cannot verify workflow `{task_id}`: workflow approval was REJECTED."
+        if wf.get("status") == "awaiting_approval":
+            return f"⚠️ Cannot verify workflow `{task_id}`: human approval is still pending."
+        if any(st.get("requires_approval") for st in wf.get("steps", [])) and not wf.get("human_approved"):
+            return f"⚠️ Cannot verify workflow `{task_id}`: steps requiring human approval have not been approved."
 
-    # Mark all steps completed if verifying final goal
-    for s in wf["steps"]:
-        s["status"] = "completed"
+        # Mark all steps completed if verifying final goal
+        for s in wf["steps"]:
+            s["status"] = "completed"
 
-    wf["status"] = "verified"
-    wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Verification completed against: {verification_criteria}")
+        wf["status"] = "verified"
+        wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Verification completed against: {verification_criteria}")
+        _persist_workflow_locked(wf)
+        step_count = len(wf["steps"])
+        goal_text = wf["goal"]
 
     return (
         f"### ✓ Workflow Verified: `{task_id}`\n\n"
-        f"- **Goal:** {wf['goal']}\n"
+        f"- **Goal:** {goal_text}\n"
         f"- **Verification Criteria:** *{verification_criteria}*\n"
-        f"- **Audit Check:** All {len(wf['steps'])} steps verified with evidence.\n"
+        f"- **Audit Check:** All {step_count} steps verified with evidence.\n"
         f"- **Outcome:** SUCCESS (Deterministic validation passed)"
     )
 

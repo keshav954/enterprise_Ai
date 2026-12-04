@@ -85,6 +85,43 @@ def _resolve_data_path(filename: str) -> Optional[Path]:
     return None
 
 
+def _profile_dataframe(label: str, df: pd.DataFrame) -> str:
+    """Build deterministic schema, missing-value, and numeric summary Markdown for a DataFrame."""
+    rows, cols = df.shape
+    missing_total = int(df.isnull().sum().sum())
+
+    output = [
+        f"### Dataset Analysis: `{label}`",
+        f"- **Rows:** {rows:,} | **Columns:** {cols} | **Total Missing Values:** {missing_total}",
+        "",
+        "#### Column Schema & Health",
+        "| Column | Type | Non-Null Count | Missing % | Unique |",
+        "|---|---|---|---|---|",
+    ]
+
+    for col in df.columns:
+        dtype = str(df[col].dtype)
+        non_null = int(df[col].count())
+        pct_missing = round((df[col].isnull().sum() / rows) * 100, 1) if rows > 0 else 0.0
+        unique_vals = int(df[col].nunique())
+        output.append(f"| `{col}` | {dtype} | {non_null:,} | {pct_missing}% | {unique_vals:,} |")
+
+    numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+    if numeric_cols:
+        output.append("\n#### Numeric Statistical Summary (Deterministic)")
+        output.append("| Column | Total Sum | Mean | Median | Min | Max | Std Dev |")
+        output.append("|---|---|---|---|---|---|---|")
+        for col in numeric_cols:
+            c = df[col].dropna()
+            if len(c) > 0:
+                output.append(
+                    f"| `{col}` | {c.sum():,.2f} | {c.mean():,.2f} | {c.median():,.2f} | "
+                    f"{c.min():,.2f} | {c.max():,.2f} | {c.std():,.2f} |"
+                )
+
+    return "\n".join(output)
+
+
 def analyze_csv_file(filename: str) -> str:
     """
     Profile and analyze a CSV dataset: row/col count, column data types, missing values,
@@ -99,45 +136,7 @@ def analyze_csv_file(filename: str) -> str:
     except Exception as e:
         return f"Error reading CSV file '{filename}': {e}"
 
-    rows, cols = df.shape
-    missing_total = int(df.isnull().sum().sum())
-
-    output = [
-        f"### Dataset Analysis: `{filename}`",
-        f"- **Rows:** {rows:,} | **Columns:** {cols} | **Total Missing Values:** {missing_total}",
-        "",
-        "#### Column Schema & Health",
-        "| Column | Type | Non-Null Count | Missing % | Unique |",
-        "|---|---|---|---|---|",
-    ]
-
-    for col in df.columns:
-        dtype = str(df[col].dtype)
-        non_null = int(df[col].count())
-        pct_missing = round((df[col].isnull().sum() / rows) * 100, 1)
-        unique_vals = int(df[col].nunique())
-        output.append(f"| `{col}` | {dtype} | {non_null:,} | {pct_missing}% | {unique_vals:,} |")
-
-    # Numeric summary
-    numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
-    if numeric_cols:
-        output.append("\n#### Numeric Statistical Summary (Deterministic)")
-        output.append("| Column | Total Sum | Mean | Median | Min | Max | Std Dev |")
-        output.append("|---|---|---|---|---|---|---|")
-        for col in numeric_cols:
-            c = df[col].dropna()
-            if len(c) > 0:
-                col_sum = f"{c.sum():,.2f}"
-                col_mean = f"{c.mean():,.2f}"
-                col_median = f"{c.median():,.2f}"
-                col_min = f"{c.min():,.2f}"
-                col_max = f"{c.max():,.2f}"
-                col_std = f"{c.std():,.2f}"
-                output.append(
-                    f"| `{col}` | {col_sum} | {col_mean} | {col_median} | {col_min} | {col_max} | {col_std} |"
-                )
-
-    return "\n".join(output)
+    return _profile_dataframe(filename, df)
 
 
 def analyze_excel_file(filename: str, sheet_name: str = "") -> str:
@@ -157,11 +156,12 @@ def analyze_excel_file(filename: str, sheet_name: str = "") -> str:
         return f"Error reading Excel file: {e}"
 
     rows, cols = df.shape
+    profile = _profile_dataframe(f"{filename} ({chosen_sheet})", df)
     return (
         f"### Excel Workbook: `{filename}`\n"
         f"- **Available Sheets:** {', '.join(sheets)}\n"
         f"- **Inspected Sheet:** `{chosen_sheet}` ({rows:,} rows × {cols} columns)\n\n"
-        f"{analyze_csv_file(filename)}"
+        f"{profile}"
     )
 
 

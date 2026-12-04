@@ -29,7 +29,7 @@ EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 TOP_K = 5
 MAX_DISTANCE = 0.85
 
-_store_lock = threading.Lock()
+_store_lock = threading.RLock()
 
 
 @lru_cache(maxsize=1)
@@ -58,7 +58,18 @@ def _connect() -> sqlite3.Connection:
             embedding BLOB NOT NULL
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS index_metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+    """)
     return conn
+
+
+def _get_metadata(conn: sqlite3.Connection) -> Dict[str, str]:
+    rows = conn.execute("SELECT key, value FROM index_metadata").fetchall()
+    return {str(r[0]): str(r[1]) for r in rows}
 
 
 def _vector_count() -> int:
@@ -97,6 +108,7 @@ def build_vector_index() -> Dict[str, Any]:
                 model.encode(texts, show_progress_bar=False),
                 dtype=np.float32,
             )
+            embed_dim = int(embeddings.shape[1]) if embeddings.ndim == 2 and len(embeddings) > 0 else 0
 
             rows = []
             for index, document in enumerate(documents):
@@ -119,6 +131,14 @@ def build_vector_index() -> Dict[str, Any]:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
+            )
+            conn.execute("DELETE FROM index_metadata")
+            conn.executemany(
+                "INSERT INTO index_metadata (key, value) VALUES (?, ?)",
+                [
+                    ("embedding_model", EMBEDDING_MODEL),
+                    ("embedding_dim", str(embed_dim)),
+                ],
             )
             conn.commit()
         finally:
@@ -144,15 +164,35 @@ def search_vector_store(
         return []
 
     cutoff = settings.kb_max_distance if max_distance is None else max_distance
-
-    if _vector_count() == 0:
-        build_res = build_vector_index()
-        if build_res.get("status") != "success":
-            return []
+    model = get_embedding_model()
+    query_vec = np.asarray(model.encode([query.strip()])[0], dtype=np.float32)
+    q_norm = float(np.linalg.norm(query_vec))
+    if q_norm > 0.0:
+        query_vec = query_vec / q_norm
+    expected_dim = int(query_vec.shape[0])
 
     with _store_lock:
+        if _vector_count() == 0:
+            build_res = build_vector_index()
+            if build_res.get("status") != "success":
+                return []
+
         conn = _connect()
         try:
+            meta = _get_metadata(conn)
+            stored_model = meta.get("embedding_model")
+            stored_dim = meta.get("embedding_dim")
+            needs_reindex = (
+                (stored_model is not None and stored_model != EMBEDDING_MODEL)
+                or (stored_dim is not None and int(stored_dim) != expected_dim)
+            )
+            if needs_reindex:
+                conn.close()
+                build_res = build_vector_index()
+                if build_res.get("status") != "success":
+                    return []
+                conn = _connect()
+
             rows = conn.execute(
                 "SELECT document, source, filename, file_type, page, chunk_id, embedding FROM embeddings"
             ).fetchall()
@@ -162,13 +202,24 @@ def search_vector_store(
     if not rows:
         return []
 
-    model = get_embedding_model()
-    query_vec = np.asarray(model.encode([query.strip()])[0], dtype=np.float32)
-    q_norm = float(np.linalg.norm(query_vec))
-    if q_norm > 0.0:
-        query_vec = query_vec / q_norm
+    vectors = [np.frombuffer(r[6], dtype=np.float32) for r in rows]
+    if any(v.shape[0] != expected_dim for v in vectors):
+        with _store_lock:
+            build_res = build_vector_index()
+            if build_res.get("status") != "success":
+                return []
+            conn = _connect()
+            try:
+                rows = conn.execute(
+                    "SELECT document, source, filename, file_type, page, chunk_id, embedding FROM embeddings"
+                ).fetchall()
+            finally:
+                conn.close()
+        if not rows:
+            return []
+        vectors = [np.frombuffer(r[6], dtype=np.float32) for r in rows]
 
-    matrix = np.vstack([np.frombuffer(r[6], dtype=np.float32) for r in rows])
+    matrix = np.vstack(vectors)
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
     norms = np.where(norms > 0.0, norms, 1.0)
     normalized = matrix / norms

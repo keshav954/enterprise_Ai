@@ -4,6 +4,7 @@ REST API Routes for Knowledge Base (RAG) Management.
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from app.rag.document_loader import KNOWLEDGE_BASE_DIR, SUPPORTED_EXTENSIONS
 from app.rag.rag_service import knowledge_base_stats, rebuild_knowledge_base
@@ -13,6 +14,7 @@ from app.tools.workspace_tools import set_current_key_hash
 router = APIRouter(prefix="/knowledge-base", tags=["Knowledge Base"])
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
+UPLOAD_CHUNK_BYTES = 64 * 1024
 
 
 @router.get("/stats", dependencies=[Depends(rate_limiter)])
@@ -26,15 +28,16 @@ def get_stats():
 @router.get("/documents", dependencies=[Depends(rate_limiter)])
 def list_documents():
     """
-    List all documents currently stored in the knowledge base.
+    List all documents currently stored in the knowledge base (including subdirectories).
     """
     KNOWLEDGE_BASE_DIR.mkdir(parents=True, exist_ok=True)
     docs = []
-    for file_path in sorted(KNOWLEDGE_BASE_DIR.glob("*")):
+    for file_path in sorted(KNOWLEDGE_BASE_DIR.rglob("*")):
         if file_path.is_file() and file_path.suffix.lower() in SUPPORTED_EXTENSIONS:
             stat = file_path.stat()
+            rel_name = str(file_path.relative_to(KNOWLEDGE_BASE_DIR)).replace("\\", "/")
             docs.append({
-                "filename": file_path.name,
+                "filename": rel_name,
                 "size_bytes": stat.st_size,
                 "last_modified": stat.st_mtime,
             })
@@ -92,21 +95,33 @@ async def upload_document(
 
     KNOWLEDGE_BASE_DIR.mkdir(parents=True, exist_ok=True)
 
-    content = await file.read()
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File exceeds maximum allowed size of {MAX_UPLOAD_BYTES // (1024 * 1024)}MB.",
-        )
+    chunks: list[bytes] = []
+    total_read = 0
+    while True:
+        chunk = await file.read(UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total_read += len(chunk)
+        if total_read > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File exceeds maximum allowed size of {MAX_UPLOAD_BYTES // (1024 * 1024)}MB.",
+            )
+        chunks.append(chunk)
 
-    target_path.write_bytes(content)
+    content = b"".join(chunks)
 
-    # Rebuild index to include the new document
-    rebuild_res = rebuild_knowledge_base()
+    def _persist_and_rebuild() -> tuple[str, dict]:
+        set_current_admin(True)
+        target_path.write_bytes(content)
+        rebuild_res = rebuild_knowledge_base()
+        return rebuild_res, knowledge_base_stats()
+
+    rebuild_res, stats = await run_in_threadpool(_persist_and_rebuild)
 
     return {
         "status": "success",
         "message": f"Successfully uploaded '{safe_filename}'. {rebuild_res}",
-        "stats": knowledge_base_stats(),
+        "stats": stats,
     }
 

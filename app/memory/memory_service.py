@@ -1,7 +1,9 @@
+import json
 import logging
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -47,17 +49,8 @@ def migrate_legacy_db_if_needed(target_path: Path):
         pass
 
 
-def get_connection() -> sqlite3.Connection:
-    """
-    Returns a new SQLite connection with busy timeout and WAL journal mode (with DELETE fallback).
-    """
-    try:
-        _current_db_path.parent.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        pass
-    conn = sqlite3.connect(str(_current_db_path), timeout=5.0, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000;")
+def _configure_journal_mode(conn: sqlite3.Connection) -> None:
+    """Configure WAL journal mode once at DB initialization (with DELETE fallback)."""
     try:
         conn.execute("PRAGMA journal_mode=WAL;")
     except sqlite3.OperationalError:
@@ -67,17 +60,32 @@ def get_connection() -> sqlite3.Connection:
             conn.execute("PRAGMA journal_mode=DELETE;")
         except Exception:
             pass
+
+
+def get_connection() -> sqlite3.Connection:
+    """
+    Returns a new SQLite connection with busy timeout configured.
+    Callers must close connections (e.g. via contextlib.closing).
+    """
+    try:
+        _current_db_path.parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    conn = sqlite3.connect(str(_current_db_path), timeout=5.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000;")
     return conn
 
 
 def init_db():
     """
-    Initializes sessions and messages tables with caller key_hash indexing.
+    Initializes sessions, messages, and workflows tables with caller key_hash indexing.
     Performs one-time migration from legacy path if needed.
     """
     migrate_legacy_db_if_needed(_current_db_path)
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn:
+        _configure_journal_mode(conn)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sessions (
                 session_id TEXT PRIMARY KEY,
@@ -113,6 +121,18 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_messages_key_hash ON messages(key_hash);
         """)
 
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS workflows (
+                task_id TEXT PRIMARY KEY,
+                key_hash TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_workflows_key_hash ON workflows(key_hash);
+        """)
+
         conn.commit()
 
 
@@ -130,7 +150,7 @@ def save_message(session_id: str, role: str, text: str, key_hash: str = ""):
     if not key_hash or not str(key_hash).strip():
         raise ValueError("key_hash must be non-empty.")
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn:
         # Check or register session ownership
         cursor = conn.execute("SELECT key_hash FROM sessions WHERE session_id = ?", (session_id,))
         row = cursor.fetchone()
@@ -153,7 +173,7 @@ def session_exists(session_id: str) -> bool:
     """
     Checks if a session_id exists in the sessions table.
     """
-    with get_connection() as conn:
+    with closing(get_connection()) as conn:
         cursor = conn.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,))
         return cursor.fetchone() is not None
 
@@ -165,7 +185,7 @@ def get_history(session_id: str, key_hash: str = "") -> Optional[List[Dict[str, 
     if not key_hash or not str(key_hash).strip():
         return None
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn:
         cursor = conn.execute("SELECT key_hash FROM sessions WHERE session_id = ?", (session_id,))
         row = cursor.fetchone()
         if row is None or row["key_hash"] != key_hash:
@@ -186,7 +206,7 @@ def clear_history(session_id: str, key_hash: str = "") -> bool:
     if not key_hash or not str(key_hash).strip():
         return False
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn:
         cursor = conn.execute("SELECT key_hash FROM sessions WHERE session_id = ?", (session_id,))
         row = cursor.fetchone()
         if row is None or row["key_hash"] != key_hash:
@@ -205,10 +225,52 @@ def get_stored_sessions(key_hash: str = "") -> List[str]:
     if not key_hash or not str(key_hash).strip():
         return []
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn:
         cursor = conn.execute(
             "SELECT session_id FROM sessions WHERE key_hash = ? ORDER BY created_at DESC",
             (key_hash,)
         )
         rows = cursor.fetchall()
         return [row["session_id"] for row in rows]
+
+
+def save_workflow_record(record: Dict[str, Any]) -> None:
+    """Persist or update a workflow record in SQLite."""
+    task_id = str(record.get("task_id", "")).strip()
+    key_hash = str(record.get("key_hash", "")).strip()
+    if not task_id or not key_hash:
+        return
+    payload = json.dumps(record)
+    with closing(get_connection()) as conn:
+        conn.execute(
+            """
+            INSERT INTO workflows (task_id, key_hash, payload, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(task_id) DO UPDATE SET
+                key_hash = excluded.key_hash,
+                payload = excluded.payload,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (task_id, key_hash, payload),
+        )
+        conn.commit()
+
+
+def load_workflow_records() -> Dict[str, Dict[str, Any]]:
+    """Load all persisted workflow records keyed by task_id."""
+    with closing(get_connection()) as conn:
+        rows = conn.execute("SELECT task_id, payload FROM workflows").fetchall()
+    loaded: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        try:
+            loaded[row["task_id"]] = json.loads(row["payload"])
+        except Exception:
+            continue
+    return loaded
+
+
+def delete_all_workflows() -> None:
+    """Delete all persisted workflows (used cleanly by tests)."""
+    with closing(get_connection()) as conn:
+        conn.execute("DELETE FROM workflows")
+        conn.commit()

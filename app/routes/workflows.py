@@ -6,7 +6,7 @@ and developer test execution.
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.security.guard import (
     heavy_rate_limiter,
@@ -17,10 +17,11 @@ from app.security.guard import (
     verify_api_token,
 )
 from app.tools.workflow_tools import (
-    _WORKFLOWS,
     approve_task_step,
     create_task_plan,
     get_task_status,
+    get_workflow_copy,
+    list_workflows_for_caller,
     request_task_approval,
     run_project_tests,
     summarize_test_failures,
@@ -32,10 +33,18 @@ router = APIRouter(prefix="/workflows", tags=["Workflows & Orchestration"])
 
 
 class CreatePlanRequest(BaseModel):
-    goal: str = Field(..., description="High-level business or engineering goal")
+    goal: str = Field(..., min_length=1, description="High-level business or engineering goal")
     proposed_steps: Optional[str] = Field(
         "", description="Optional newline-separated step list"
     )
+
+    @field_validator("goal")
+    @classmethod
+    def goal_must_not_be_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Workflow goal must not be empty.")
+        return stripped
 
 
 class ApprovalRequest(BaseModel):
@@ -66,11 +75,12 @@ def create_plan(req: CreatePlanRequest, request: Request = None):
         if key_hash:
             set_current_key_hash(key_hash)
 
+    current_hash = get_current_key_hash()
     task_id, plan = create_task_plan(goal=req.goal, proposed_steps=req.proposed_steps)
     return {
         "task_id": task_id,
         "plan": plan,
-        "workflow": _WORKFLOWS.get(task_id),
+        "workflow": get_workflow_copy(task_id, current_hash),
     }
 
 
@@ -82,17 +92,7 @@ def list_tasks(request: Request = None):
         if key_hash:
             set_current_key_hash(key_hash)
 
-    current_hash = get_current_key_hash()
-    summaries = []
-    for tid, wf in _WORKFLOWS.items():
-        if wf.get("key_hash") == current_hash:
-            summaries.append({
-                "task_id": tid,
-                "goal": wf["goal"],
-                "status": wf["status"],
-                "created_at": wf["created_at"],
-                "total_steps": len(wf.get("steps", [])),
-            })
+    summaries = list_workflows_for_caller(get_current_key_hash())
     return {"total": len(summaries), "tasks": summaries}
 
 
@@ -104,9 +104,8 @@ def get_task(task_id: str, request: Request = None):
         if key_hash:
             set_current_key_hash(key_hash)
 
-    current_hash = get_current_key_hash()
-    wf = _WORKFLOWS.get(task_id)
-    if not wf or wf.get("key_hash") != current_hash:
+    wf = get_workflow_copy(task_id, get_current_key_hash())
+    if not wf:
         raise HTTPException(status_code=404, detail=f"Workflow '{task_id}' not found.")
 
     status_text = get_task_status(task_id)
@@ -126,12 +125,11 @@ def request_approval(task_id: str, req: ApprovalRequest, request: Request = None
             set_current_key_hash(key_hash)
 
     current_hash = get_current_key_hash()
-    wf = _WORKFLOWS.get(task_id)
-    if not wf or wf.get("key_hash") != current_hash:
+    if not get_workflow_copy(task_id, current_hash):
         raise HTTPException(status_code=404, detail=f"Workflow '{task_id}' not found.")
 
     msg = request_task_approval(task_id, req.action_description)
-    return {"task_id": task_id, "message": msg, "workflow": _WORKFLOWS[task_id]}
+    return {"task_id": task_id, "message": msg, "workflow": get_workflow_copy(task_id, current_hash)}
 
 
 @router.post("/tasks/{task_id}/approve", dependencies=[Depends(verify_api_token), Depends(rate_limiter)])
@@ -143,12 +141,11 @@ def submit_approval(task_id: str, req: ApprovalDecisionRequest, request: Request
             set_current_key_hash(key_hash)
 
     current_hash = get_current_key_hash()
-    wf = _WORKFLOWS.get(task_id)
-    if not wf or wf.get("key_hash") != current_hash:
+    if not get_workflow_copy(task_id, current_hash):
         raise HTTPException(status_code=404, detail=f"Workflow '{task_id}' not found.")
 
     msg = approve_task_step(task_id, req.approved)
-    return {"task_id": task_id, "approved": req.approved, "message": msg, "workflow": _WORKFLOWS[task_id]}
+    return {"task_id": task_id, "approved": req.approved, "message": msg, "workflow": get_workflow_copy(task_id, current_hash)}
 
 
 @router.post("/tasks/{task_id}/verify", dependencies=[Depends(verify_api_token), Depends(rate_limiter)])
@@ -160,12 +157,11 @@ def verify_workflow(task_id: str, req: VerifyRequest, request: Request = None):
             set_current_key_hash(key_hash)
 
     current_hash = get_current_key_hash()
-    wf = _WORKFLOWS.get(task_id)
-    if not wf or wf.get("key_hash") != current_hash:
+    if not get_workflow_copy(task_id, current_hash):
         raise HTTPException(status_code=404, detail=f"Workflow '{task_id}' not found.")
 
     msg = verify_task_result(task_id, req.verification_criteria)
-    return {"task_id": task_id, "message": msg, "workflow": _WORKFLOWS[task_id]}
+    return {"task_id": task_id, "message": msg, "workflow": get_workflow_copy(task_id, current_hash)}
 
 
 @router.post("/run-tests", dependencies=[Depends(verify_admin_key), Depends(heavy_rate_limiter)])

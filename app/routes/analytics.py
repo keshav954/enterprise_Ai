@@ -72,6 +72,10 @@ def analyze_dataset(req: AnalyzeRequest, request: Request = None):
             status_code=400,
             detail=f"Unsupported format '{suffix}'. Supported: .csv, .xlsx, .xls",
         )
+    if result.startswith(("File '", "Excel file '")) and "not found" in result:
+        raise HTTPException(status_code=404, detail=result)
+    if result.startswith("Error reading "):
+        raise HTTPException(status_code=400, detail=result)
     return {"filename": req.filename, "analysis": result}
 
 
@@ -88,6 +92,13 @@ def calculate_metric(req: CalculateRequest, request: Request = None):
         metric_column=req.metric_column,
         agg_func=req.operation,
     )
+    if result.startswith("File '") and "not found" in result:
+        raise HTTPException(status_code=404, detail=result)
+    if (
+        "not found. Available:" in result
+        or result.startswith(("Invalid aggregation function", "Error loading dataset:", "Aggregation failed:"))
+    ):
+        raise HTTPException(status_code=400, detail=result)
     return {"filename": req.filename, "result": result}
 
 

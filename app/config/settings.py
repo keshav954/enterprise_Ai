@@ -9,6 +9,18 @@ logger = logging.getLogger(__name__)
 # Single source of truth for default LLM model and fallback chain
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_GEMINI_FALLBACK_MODELS = "gemini-3.5-flash-lite"
+_GEMINI_PLACEHOLDER_PREFIXES = ("your_", "replace_", "put_your_", "example")
+
+
+def is_configured_gemini_key(api_key: str) -> bool:
+    """Return True only if api_key is non-empty and not an example placeholder."""
+    cleaned = (api_key or "").strip()
+    if not cleaned:
+        return False
+    lowered = cleaned.lower()
+    if lowered in {"your_gemini_api_key_here", "your-api-key", "changeme", "none", "null"}:
+        return False
+    return not any(lowered.startswith(prefix) for prefix in _GEMINI_PLACEHOLDER_PREFIXES)
 
 
 class Settings(BaseSettings):

@@ -5,6 +5,7 @@ import os
 import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
@@ -262,7 +263,7 @@ def test_sqlite_wal_and_busy_timeout(tmp_path):
     test_db = tmp_path / "memory_wal_test.db"
     memory_service.set_db_path(test_db)
 
-    with memory_service.get_connection() as conn:
+    with closing(memory_service.get_connection()) as conn:
         journal_mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
         # In memory or file, journal mode WAL should be active
         assert journal_mode.upper() in ("WAL", "MEMORY")

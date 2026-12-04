@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config.settings import settings
+from app.config.settings import is_configured_gemini_key, settings
 from app.rag.rag_service import seed_sample_data
 from app.rag.vector_store import startup_vector_index_check
 from app.routes.analytics import router as analytics_router
@@ -292,14 +292,14 @@ def health_check(request: Request):
     """Health check endpoint for Docker / load-balancer probes and monitoring (auth exempt).
     Model name is only disclosed to authenticated callers.
     """
-    has_real_key = bool(settings.gemini_api_key or os.getenv("GEMINI_API_KEY"))
+    has_real_key = is_configured_gemini_key(settings.gemini_api_key or os.getenv("GEMINI_API_KEY", ""))
     is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").lower() in ("1", "true", "yes")
     payload = {
         "status": "healthy",
         "version": app.version,
         "gemini_configured": has_real_key,
         "gemini_fake": is_fake,
-        "auth_required": bool(settings.api_keys),
+        "auth_required": bool(settings.all_api_keys),
     }
     if _is_authenticated_caller(request):
         payload["model"] = settings.gemini_model

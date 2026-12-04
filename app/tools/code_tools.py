@@ -1,3 +1,5 @@
+from typing import List, Union
+
 from app.tools.workspace_tools import (
     MAX_FILE_BYTES,
     get_workspace_dir,
@@ -8,13 +10,21 @@ from app.tools.workspace_tools import (
 SKIPPED_DIR_NAMES = {"venv", "__pycache__"}
 
 
-def read_multiple_workspace_files(*filenames):
+def read_multiple_workspace_files(filenames: Union[List[str], str]):
     """
     Reads multiple files and returns concatenated results.
     Each file access is validated and capped at 1 MB.
     """
+    if isinstance(filenames, str):
+        file_list = [f.strip() for f in filenames.split(",") if f.strip()]
+    else:
+        file_list = list(filenames or [])
+
+    if not file_list:
+        return "No filenames provided."
+
     results = []
-    for filename in filenames:
+    for filename in file_list:
         results.append(f"\n===== {filename} =====\n")
         results.append(read_workspace_file(filename))
     return "\n".join(results)
@@ -22,9 +32,12 @@ def read_multiple_workspace_files(*filenames):
 
 def read_workspace_lines(filename: str, start: int, end: int):
     """
-    Reads only selected line ranges from a file (1-indexed). Capped at 1 MB.
+    Reads only selected line ranges from a file (1-indexed, inclusive). Capped at 1 MB.
     """
     try:
+        if start < 1 or end < start:
+            return "Invalid line range: 'start' must be >= 1 and 'end' must be >= 'start'."
+
         target = safe_workspace_path(filename)
         if not target.exists():
             return "File not found."
