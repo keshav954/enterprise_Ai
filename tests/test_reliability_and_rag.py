@@ -97,7 +97,7 @@ def test_vector_store_reindexes_on_model_mismatch_and_stats_skip_reparse(monkeyp
 
     # Once indexed, knowledge_base_stats must not call build_documents() again
     monkeypatch.setattr(
-        "app.rag.rag_service.build_documents",
+        "app.rag.document_loader.build_documents",
         lambda: (_ for _ in ()).throw(AssertionError("Should not re-parse files when index already populated")),
     )
     stats = knowledge_base_stats()
@@ -213,7 +213,13 @@ def test_placeholder_gemini_key_and_tool_loop_exhaustion_and_no_orphan_turns(mon
     class LoopChat:
         def send_message(self, msg):
             calls_made.append(msg)
-            if isinstance(msg, str) and "Tool step limit reached" in msg:
+            if isinstance(msg, list):
+                for part in msg:
+                    fn_resp = getattr(part, "function_response", None)
+                    resp_data = getattr(fn_resp, "response", {}) if fn_resp else {}
+                    if isinstance(resp_data, dict) and "Tool step limit reached" in str(resp_data.get("result", "")):
+                        return SimpleNamespace(text="Summary after tool limit.", function_calls=None)
+            elif isinstance(msg, str) and "Tool step limit reached" in msg:
                 return SimpleNamespace(text="Summary after tool limit.", function_calls=None)
             fc = SimpleNamespace(name="get_company_info", args={})
             return SimpleNamespace(text=None, function_calls=[fc])

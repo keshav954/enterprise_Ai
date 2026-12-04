@@ -16,7 +16,7 @@ import numpy as np
 
 from app.config.settings import settings
 from app.rag import document_loader
-from app.rag.document_loader import SUPPORTED_EXTENSIONS, build_documents
+from app.rag.document_loader import build_documents, iter_kb_documents
 
 logger = logging.getLogger(__name__)
 
@@ -30,13 +30,24 @@ TOP_K = 5
 MAX_DISTANCE = 0.85
 
 _store_lock = threading.RLock()
+_model_lock = threading.Lock()
 
 
 @lru_cache(maxsize=1)
-def get_embedding_model():
-    """Load the embedding model once and reuse it (lazy load)."""
+def _load_sentence_transformer():
     from sentence_transformers import SentenceTransformer
+
     return SentenceTransformer(EMBEDDING_MODEL)
+
+
+def get_embedding_model():
+    """Load the embedding model once safely under _model_lock and reuse it."""
+    with _model_lock:
+        return _load_sentence_transformer()
+
+
+get_embedding_model.cache_info = _load_sentence_transformer.cache_info
+get_embedding_model.cache_clear = _load_sentence_transformer.cache_clear
 
 
 def _get_db_path() -> Path:
@@ -46,25 +57,29 @@ def _get_db_path() -> Path:
 
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(str(_get_db_path()), timeout=5.0)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS embeddings (
-            id TEXT PRIMARY KEY,
-            document TEXT NOT NULL,
-            source TEXT NOT NULL,
-            filename TEXT NOT NULL,
-            file_type TEXT NOT NULL,
-            page INTEGER NOT NULL,
-            chunk_id INTEGER NOT NULL,
-            embedding BLOB NOT NULL
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS index_metadata (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        )
-    """)
-    return conn
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS embeddings (
+                id TEXT PRIMARY KEY,
+                document TEXT NOT NULL,
+                source TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                file_type TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                chunk_id INTEGER NOT NULL,
+                embedding BLOB NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS index_metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+        return conn
+    except Exception:
+        conn.close()
+        raise
 
 
 def _get_metadata(conn: sqlite3.Connection) -> Dict[str, str]:
@@ -73,15 +88,16 @@ def _get_metadata(conn: sqlite3.Connection) -> Dict[str, str]:
 
 
 def _vector_count() -> int:
-    db_path = VECTOR_STORE_DIR / "vectors.sqlite3"
-    if not db_path.exists():
-        return 0
-    conn = _connect()
-    try:
-        row = conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()
-        return int(row[0]) if row else 0
-    finally:
-        conn.close()
+    with _store_lock:
+        db_path = VECTOR_STORE_DIR / "vectors.sqlite3"
+        if not db_path.exists():
+            return 0
+        conn = _connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            conn.close()
 
 
 def build_vector_index() -> Dict[str, Any]:
@@ -225,6 +241,8 @@ def search_vector_store(
         if not rows:
             return []
         vectors = [np.frombuffer(r[6], dtype=np.float32) for r in rows]
+        if any(v.shape[0] != expected_dim for v in vectors):
+            return []
 
     matrix = np.vstack(vectors)
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
@@ -238,7 +256,7 @@ def search_vector_store(
     output: List[Dict[str, Any]] = []
     for idx in ranked_indices:
         distance = float(distances[idx])
-        if distance > cutoff:
+        if not np.isfinite(distance) or distance > cutoff:
             continue
         doc_text, source, filename, file_type, page, chunk_id, _ = rows[idx]
         output.append({
@@ -271,13 +289,7 @@ def startup_vector_index_check() -> Optional[threading.Thread]:
     Logs one clear line and returns the background Thread if started, else None.
     """
     kb_dir = document_loader.KNOWLEDGE_BASE_DIR
-    if not kb_dir.exists():
-        return None
-
-    doc_files = [
-        p for p in kb_dir.rglob("*")
-        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
-    ]
+    doc_files = iter_kb_documents(kb_dir)
     if not doc_files or _vector_count() > 0:
         return None
 

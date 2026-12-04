@@ -79,9 +79,10 @@ def test_separate_admin_keys_and_http_contextvar_propagation(monkeypatch):
     # Explicitly clear admin ContextVar prior to request
     set_current_admin(False)
 
-    res_rebuild = client.post("/knowledge-base/rebuild", headers=admin_hdr)
-    assert res_rebuild.status_code == 200
-    assert "Access Denied" not in res_rebuild.json()["message"]
+    # Empty KB returns 400 (authenticated admin reached rebuild handler, not 403)
+    res_rebuild_empty = client.post("/knowledge-base/rebuild", headers=admin_hdr)
+    assert res_rebuild_empty.status_code == 400
+    assert "Access Denied" not in res_rebuild_empty.json()["detail"]
 
     res_upload = client.post(
         "/knowledge-base/upload?overwrite=true",
@@ -90,6 +91,10 @@ def test_separate_admin_keys_and_http_contextvar_propagation(monkeypatch):
     )
     assert res_upload.status_code == 200
     assert "Access Denied" not in res_upload.json()["message"]
+
+    res_rebuild = client.post("/knowledge-base/rebuild", headers=admin_hdr)
+    assert res_rebuild.status_code == 200
+    assert "Access Denied" not in res_rebuild.json()["message"]
 
     with patch("subprocess.run") as mock_run:
         mock_proc = MagicMock(returncode=0, stdout="1 passed", stderr="")
@@ -330,4 +335,123 @@ def test_single_use_approval_and_verified_lock_and_hidden_dir_guards(monkeypatch
     # Case-insensitive "bearer " header check
     monkeypatch.setattr(settings, "app_api_key", USER_A_KEY)
     assert client.get("/tools", headers={"Authorization": f"bearer {USER_A_KEY}"}).status_code == 200
+
+
+def test_commit1_security_reliability_regressions(monkeypatch):
+    """Regression coverage for /health oracle, X-Request-ID, HITL locking, overwrites, KB/data/settings hardening."""
+    import numpy as np
+    from pydantic import ValidationError
+
+    from app.models.chat_models import ChatRequest
+    from app.rag import vector_store
+    from app.tools.code_tools import read_workspace_lines
+    from app.tools.data_tools import calculate_data_summary
+    from app.tools.workspace_tools import current_key_hash, get_current_key_hash, move_workspace_item
+
+    # 1. X-Request-ID sanitization & Permissions-Policy on normal + /health zero-oracle
+    monkeypatch.setattr(settings, "app_api_key", USER_A_KEY)
+    monkeypatch.setattr(settings, "app_admin_keys", ADMIN_KEY)
+    h_res = client.get(
+        "/health",
+        headers={"Authorization": f"Bearer {ADMIN_KEY}", "X-Request-ID": "bad\nheader value!!"},
+    )
+    assert h_res.status_code == 200
+    assert "model" not in h_res.json()
+    assert "is_admin" not in h_res.json()
+    assert "\n" not in h_res.headers["X-Request-ID"]
+    assert "bad" not in h_res.headers["X-Request-ID"]
+
+    # /auth/status reveals role/model only when authenticated
+    assert client.get("/auth/status").status_code == 401
+    st_admin = client.get("/auth/status", headers={"Authorization": f"Bearer {ADMIN_KEY}"})
+    assert st_admin.status_code == 200 and st_admin.json()["is_admin"] is True
+    st_user = client.get("/auth/status", headers={"Authorization": f"Bearer {USER_A_KEY}"})
+    assert st_user.status_code == 200 and st_user.json()["is_admin"] is False
+
+    # 2. Settings whitespace fallback + \Z trailing newline rejection
+    s_ws = Settings(_env_file=None, APP_API_KEY="   ", API_AUTH_TOKEN=USER_A_KEY, PORT="", ENV="  ")
+    assert s_ws.api_keys == [USER_A_KEY]
+    assert s_ws.port == 8000
+    assert s_ws.env == "development"
+    with pytest.raises(ValidationError):
+        ChatRequest(message="hi", session_id="valid-sess-id\n")
+
+    # 3. HITL target binding, no shadowing by newer workflow, and agent overwrite blocking
+    set_current_key_hash("hitl_scope_hash")
+    write_workspace_file("target_a.txt", "keep-a")
+    write_workspace_file("target_b.txt", "keep-b")
+
+    wf_a = create_task_plan("Delete target_a")
+    request_task_approval(wf_a.task_id, "Delete `target_a.txt`")
+    approve_task_step(wf_a.task_id, approved=True)
+
+    # Unrelated newer Workflow B must not shadow Workflow A's approved grant
+    _wf_b = create_task_plan("Secondary inspection task")
+
+    tok = set_agent_execution(True)
+    try:
+        # Target bound to target_a.txt -> cannot delete target_b.txt or overwrite target_b.txt
+        assert "Approval Required" in delete_workspace_file("target_b.txt")
+        assert "Approval Required" in write_workspace_file("target_b.txt", "clobber")
+        assert "Successfully deleted" in delete_workspace_file("target_a.txt")
+    finally:
+        in_agent_execution.reset(tok)
+
+    # move_workspace_item & copy_workspace_item refuse overwriting existing targets
+    write_workspace_file("src.txt", "src-body")
+    assert "Destination already exists" in move_workspace_item("src.txt", "target_b.txt")
+    assert "Destination already exists" in copy_workspace_item("src.txt", "target_b.txt")
+
+    # 4. Route 4xx on refused verify / run-tests flag injection
+    hdr_admin = {"Authorization": f"Bearer {ADMIN_KEY}"}
+    plan_res = client.post("/workflows/plan", json={"goal": "Verify check"}, headers=hdr_admin).json()
+    tid = plan_res["task_id"]
+    client.post(f"/workflows/tasks/{tid}/approval-request", json={"action_description": "Update"}, headers=hdr_admin)
+    assert client.post(
+        f"/workflows/tasks/{tid}/verify",
+        json={"verification_criteria": "done"},
+        headers=hdr_admin,
+    ).status_code == 409
+    assert client.post(
+        "/workflows/run-tests",
+        json={"test_target": "--version"},
+        headers=hdr_admin,
+    ).status_code == 400
+
+    # 5. Data tools: group_by == metric_column & Latin-1 CSV & KB dotfile skip + NaN distance guard
+    ws = get_workspace_dir()
+    (ws / "latin1.csv").write_bytes("city,qty\nCaf\xe9,5\nCaf\xe9,3\n".encode("latin-1"))
+    agg_out = calculate_data_summary("latin1.csv", "city", "city", "count")
+    assert "Total Groups:" in agg_out and "Caf" in agg_out
+
+    # KB hidden file skipped by iter_kb_documents
+    (document_loader.KNOWLEDGE_BASE_DIR / ".hidden_note.md").write_text("secret", encoding="utf-8")
+    assert all(p.name != ".hidden_note.md" for p in document_loader.iter_kb_documents())
+
+    # NaN distance filtered cleanly
+    class NaNModel:
+        def encode(self, texts, **kw):
+            return np.full((len(texts), 8), np.nan, dtype=np.float32)
+
+    (document_loader.KNOWLEDGE_BASE_DIR / "nan_test.md").write_text("valid kb chunk text here", encoding="utf-8")
+    monkeypatch.setattr(vector_store, "get_embedding_model", lambda: NaNModel())
+    vector_store.build_vector_index()
+    assert vector_store.search_vector_store("valid kb chunk") == []
+
+    # FakeChat integer coercion + gemini_service key_hash ContextVar reset check
+    write_workspace_file("lines.txt", "l1\nl2\nl3\nl4\n")
+    from app.services.fake_gemini import FakeChat
+
+    fc_resp = FakeChat("gemini-3.8-flash").send_message("call_tool:read_workspace_lines:filename=lines.txt,start=2,end=3")
+    assert fc_resp.function_calls[0].args == {"filename": "lines.txt", "start": 2, "end": 3}
+    assert read_workspace_lines(filename="lines.txt", start=2, end=3) == "l2\nl3\n"
+    prev_tok = current_key_hash.set("outer_ctx")
+    try:
+        gemini_service_res = __import__("app.services.gemini_service", fromlist=["send_message"]).send_message(
+            "Hello", session_id="ctx-check-sess-01", key_hash="inner_ctx"
+        )
+        assert "session_id" in gemini_service_res
+        assert get_current_key_hash() == "outer_ctx"
+    finally:
+        current_key_hash.reset(prev_tok)
 

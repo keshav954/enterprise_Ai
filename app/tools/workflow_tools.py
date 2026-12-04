@@ -4,6 +4,7 @@ Plan → Execute → Verify Agentic Orchestration with Human Approval Gates.
 Also includes developer execution tools (safe test runner & failure summarizer).
 """
 import copy
+import re
 import subprocess
 import sys
 import threading
@@ -105,7 +106,11 @@ def create_task_plan(goal: str, proposed_steps: str = "") -> TaskPlanResult:
     if not goal or not goal.strip():
         return TaskPlanResult("", "Please provide a goal for the workflow plan.")
 
-    task_id = f"wf-{uuid.uuid4().hex[:8]}"
+    with _workflows_lock:
+        _ensure_workflows_loaded()
+        task_id = f"wf-{uuid.uuid4().hex[:8]}"
+        while task_id in _WORKFLOWS:
+            task_id = f"wf-{uuid.uuid4().hex[:8]}"
     owner_hash = get_current_key_hash()
 
     steps_list = []
@@ -117,7 +122,10 @@ def create_task_plan(goal: str, proposed_steps: str = "") -> TaskPlanResult:
                     "step_id": idx,
                     "title": cleaned,
                     "status": "pending",
-                    "requires_approval": any(kw in cleaned.lower() for kw in ["delete", "send", "update", "write", "overwrite"]),
+                    "requires_approval": any(
+                        kw in cleaned.lower()
+                        for kw in ["delete", "remove", "erase", "drop", "send", "update", "write", "overwrite", "modify"]
+                    ),
                     "output": None,
                 })
 
@@ -162,6 +170,9 @@ def create_task_plan(goal: str, proposed_steps: str = "") -> TaskPlanResult:
     }
     with _workflows_lock:
         _ensure_workflows_loaded()
+        while task_id in _WORKFLOWS:
+            task_id = f"wf-{uuid.uuid4().hex[:8]}"
+            workflow_record["task_id"] = task_id
         _WORKFLOWS[task_id] = workflow_record
         _persist_workflow_locked(workflow_record)
 
@@ -203,10 +214,30 @@ def get_task_status(task_id: str) -> str:
     return "\n".join(output)
 
 
+def _extract_target_hint(action_description: str) -> str:
+    """Extract an explicit filename/path token from action_description when present, else ''."""
+    quoted = re.search(r"[`'\"]([^`'\"\s]+(?:/[^`'\"\s]+|\.[A-Za-z0-9_-]{1,12}))[`'\"]", action_description or "")
+    if quoted:
+        return quoted.group(1).replace("\\", "/").strip().lower()
+    token = re.search(r"\b([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+|\.[A-Za-z0-9]{1,10}))\b", action_description or "")
+    if token:
+        return token.group(1).replace("\\", "/").strip().lower()
+    return ""
+
+
+def _target_matches_grant(wf: Dict[str, Any], target_path: str) -> bool:
+    """Check whether a workflow's approved target hint permits target_path."""
+    approved_target = str(wf.get("approved_target") or "").strip().lower()
+    if not approved_target or not target_path:
+        return True
+    normalized = target_path.replace("\\", "/").strip().lower()
+    return normalized == approved_target or normalized.endswith("/" + approved_target)
+
+
 def request_task_approval(task_id: str, action_description: str) -> str:
     """
     Pause a workflow step and request human authorization for consequential actions
-    (e.g. file deletion, database updates, email sending).
+    (e.g. file deletion, overwrites, database updates, email sending).
     Restricted to caller's own workflows.
     """
     _ensure_workflows_loaded()
@@ -216,9 +247,13 @@ def request_task_approval(task_id: str, action_description: str) -> str:
         if not wf or wf.get("key_hash") != caller_hash:
             return f"Workflow `{task_id}` not found."
 
+        if wf.get("status") == "verified":
+            return f"❌ Workflow `{task_id}` is already verified and locked."
+
         wf["status"] = "awaiting_approval"
         wf["human_approved"] = False
         wf["delete_grant_available"] = False
+        wf["approved_target"] = _extract_target_hint(action_description)
         wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Approval requested for action: {action_description}")
         _persist_workflow_locked(wf)
 
@@ -230,41 +265,70 @@ def request_task_approval(task_id: str, action_description: str) -> str:
     )
 
 
-def has_active_human_approval(key_hash: str) -> bool:
+def has_active_human_approval(key_hash: str, target_path: str = "", task_id: str = "") -> bool:
     """
-    Return True only if caller's latest unverified active workflow holds an unconsumed
-    human delete grant. Verified, awaiting_approval, or rejected states return False.
+    Return True if caller has an unverified active workflow holding an unconsumed
+    human approval grant matching optional task_id / target_path.
     """
     _ensure_workflows_loaded()
     with _workflows_lock:
         for wf in reversed(list(_WORKFLOWS.values())):
             if wf.get("key_hash") != key_hash:
                 continue
-            status = wf.get("status", "")
-            if status in ("awaiting_approval", "rejected"):
-                return False
-            if status == "verified":
+            if task_id and wf.get("task_id") != task_id:
                 continue
-            return bool(wf.get("human_approved") and wf.get("delete_grant_available"))
+            status = wf.get("status", "")
+            if status in ("verified", "awaiting_approval", "rejected"):
+                continue
+            if wf.get("human_approved") and wf.get("delete_grant_available"):
+                if _target_matches_grant(wf, target_path):
+                    return True
         return False
 
 
-def consume_human_approval(key_hash: str) -> bool:
-    """Consume the caller's active single-use human approval delete grant after execution."""
+def reserve_human_approval(key_hash: str, target_path: str = "", task_id: str = "") -> Optional[str]:
+    """
+    Atomically check and consume a matching single-use human approval grant under _workflows_lock.
+    Returns the granting task_id if reserved, else None.
+    """
     _ensure_workflows_loaded()
     with _workflows_lock:
         for wf in reversed(list(_WORKFLOWS.values())):
             if wf.get("key_hash") != key_hash:
                 continue
+            if task_id and wf.get("task_id") != task_id:
+                continue
             status = wf.get("status", "")
-            if status in ("awaiting_approval", "rejected"):
-                return False
-            if status in ("in_progress", "approved") and wf.get("human_approved") and wf.get("delete_grant_available"):
+            if status in ("verified", "awaiting_approval", "rejected"):
+                continue
+            if wf.get("human_approved") and wf.get("delete_grant_available") and _target_matches_grant(wf, target_path):
                 wf["delete_grant_available"] = False
-                wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Single-use approval grant consumed for delete action.")
+                target_note = f" on '{target_path}'" if target_path else ""
+                wf["logs"].append(
+                    f"[{datetime.now().strftime('%H:%M:%S')}] Single-use approval grant consumed for action{target_note}."
+                )
                 _persist_workflow_locked(wf)
-                return True
-        return False
+                return str(wf.get("task_id", ""))
+        return None
+
+
+def restore_human_approval(task_id: str, key_hash: str) -> None:
+    """Roll back grant consumption if the target action fails validation before modifying state."""
+    if not task_id:
+        return
+    _ensure_workflows_loaded()
+    with _workflows_lock:
+        wf = _WORKFLOWS.get(task_id)
+        if wf and wf.get("key_hash") == key_hash and wf.get("status") not in ("verified", "rejected", "awaiting_approval"):
+            if wf.get("human_approved"):
+                wf["delete_grant_available"] = True
+                wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Approval grant restored (target validation failed).")
+                _persist_workflow_locked(wf)
+
+
+def consume_human_approval(key_hash: str, target_path: str = "", task_id: str = "") -> bool:
+    """Consume the caller's active single-use human approval grant."""
+    return reserve_human_approval(key_hash, target_path=target_path, task_id=task_id) is not None
 
 
 def approve_task_step(task_id: str, approved: bool = True) -> str:
@@ -297,7 +361,7 @@ def approve_task_step(task_id: str, approved: bool = True) -> str:
             wf["human_approved"] = False
             wf["delete_grant_available"] = False
             for st in wf.get("steps", []):
-                if st.get("requires_approval") and st.get("status") == "pending":
+                if st.get("requires_approval") and st.get("status") in ("pending", "approved"):
                     st["status"] = "rejected"
             wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Human approval DENIED.")
             _persist_workflow_locked(wf)
@@ -407,7 +471,7 @@ def run_project_tests(test_target: str = "tests/") -> str:
         code = proc.returncode
 
         status_label = "PASSED" if code == 0 else "FAILED"
-        raw_output = stdout or stderr or "No output."
+        raw_output = "\n".join(part for part in (stdout, stderr) if part) or "No output."
         if len(raw_output) > MAX_TEST_OUTPUT_CHARS:
             raw_output = (
                 raw_output[:MAX_TEST_OUTPUT_CHARS]
@@ -434,7 +498,17 @@ def summarize_test_failures(test_output: str) -> str:
         return "No test output provided for analysis."
 
     lines = test_output.splitlines()
-    failures = [line for line in lines if "FAILED" in line or "ERROR" in line]
+    failures = [
+        line
+        for line in lines
+        if (
+            "FAILED" in line
+            or "ERROR" in line
+            or "AssertionError" in line
+            or "Traceback" in line
+            or re.search(r"\b\d+\s+failed\b", line.lower())
+        )
+    ]
 
     if not failures:
         return "✓ No test failures detected in output. All tests passed or output was clean."

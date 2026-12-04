@@ -115,16 +115,36 @@ def test_first_key_fallback_admin(monkeypatch):
 
     assert settings.admin_keys == ["primary-key-1"]
 
-    # primary-key-1 is admin -> can access rebuild
-    res_admin = client.post(
+    # Empty KB rebuild returns 400 (authenticated admin, not 403)
+    res_empty = client.post(
         "/knowledge-base/rebuild",
         headers={"Authorization": "Bearer primary-key-1"},
     )
-    assert res_admin.status_code == 200
+    assert res_empty.status_code == 400
 
-    # USER_KEY is not admin -> receives 403
-    res_user = client.post(
-        "/knowledge-base/rebuild",
-        headers={"Authorization": f"Bearer {USER_KEY}"},
-    )
-    assert res_user.status_code == 403
+    # With a valid doc present (and mocked embedder), primary-key-1 rebuild succeeds with 200
+    from unittest.mock import MagicMock
+
+    import numpy as np
+
+    mock_model = MagicMock()
+    mock_model.encode.side_effect = lambda texts, **kw: np.ones((len(texts), 384), dtype=np.float32)
+    monkeypatch.setattr("app.rag.vector_store.get_embedding_model", lambda: mock_model)
+    doc_path = document_loader.KNOWLEDGE_BASE_DIR / "admin_fallback_test.md"
+    doc_path.write_text("# Fallback Admin\nVerified document.", encoding="utf-8")
+    try:
+        res_admin = client.post(
+            "/knowledge-base/rebuild",
+            headers={"Authorization": "Bearer primary-key-1"},
+        )
+        assert res_admin.status_code == 200
+
+        # USER_KEY is not admin -> receives 403
+        res_user = client.post(
+            "/knowledge-base/rebuild",
+            headers={"Authorization": f"Bearer {USER_KEY}"},
+        )
+        assert res_user.status_code == 403
+    finally:
+        if doc_path.exists():
+            doc_path.unlink()

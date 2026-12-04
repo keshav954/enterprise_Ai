@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi import Path as APIPath
 
 from app.models.chat_models import ChatRequest
-from app.security.guard import is_admin_request, rate_limiter, set_current_admin
+from app.security.guard import is_admin_request, rate_limiter, set_current_admin, verify_api_key
 from app.services.gemini_service import (
     clear_session,
     get_session_history,
@@ -16,7 +16,7 @@ from app.tools.workspace_tools import set_current_key_hash
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_api_key)])
 
 
 @router.post("/chat", dependencies=[Depends(rate_limiter)])

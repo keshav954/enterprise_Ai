@@ -255,7 +255,6 @@ def save_workflow_record(record: Dict[str, Any]) -> None:
             INSERT INTO workflows (task_id, key_hash, payload, updated_at)
             VALUES (?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(task_id) DO UPDATE SET
-                key_hash = excluded.key_hash,
                 payload = excluded.payload,
                 updated_at = CURRENT_TIMESTAMP
             """,
@@ -265,10 +264,10 @@ def save_workflow_record(record: Dict[str, Any]) -> None:
 
 
 def load_workflow_records() -> Dict[str, Dict[str, Any]]:
-    """Load all persisted workflow records in chronological creation/update order."""
+    """Load all persisted workflow records in deterministic creation order."""
     with closing(get_connection()) as conn:
         rows = conn.execute(
-            "SELECT task_id, payload FROM workflows ORDER BY updated_at ASC, rowid ASC"
+            "SELECT task_id, payload FROM workflows ORDER BY rowid ASC"
         ).fetchall()
     loaded: Dict[str, Dict[str, Any]] = {}
     for row in rows:

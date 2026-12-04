@@ -27,6 +27,7 @@ from app.memory import memory_service
 from app.prompts.system_prompt import SYSTEM_PROMPT
 from app.tools.company_tools import TOOLS
 from app.tools.workspace_tools import (
+    current_key_hash,
     get_current_key_hash,
     in_agent_execution,
     set_agent_execution,
@@ -197,209 +198,217 @@ def send_message(
             if session_id in session_owners and session_owners[session_id] != effective_hash:
                 raise HTTPException(status_code=404, detail="Session not found.")
 
-        set_current_key_hash(effective_hash)
-
-        # Check database ownership for existing session
-        past_history = memory_service.get_history(session_id, key_hash=effective_hash)
-        if past_history is None:
-            # If session already exists in DB for a different key_hash, reject with 404
-            if memory_service.session_exists(session_id):
-                raise HTTPException(status_code=404, detail="Session not found.")
-
-        client = get_gemini_client()
-        if client is None:
-            raise HTTPException(
-                status_code=503,
-                detail="Gemini API is not configured. Please set GEMINI_API_KEY in the server environment.",
-            )
-
-        chat_history = []
-        if past_history:
-            for item in past_history:
-                role = "user" if item["role"] == "user" else "model"
-                chat_history.append(
-                    types.Content(
-                        role=role,
-                        parts=[types.Part.from_text(text=item["text"])]
-                    )
-                )
-
-        active_model = settings.gemini_model
-        max_sessions = max(1, int(settings.max_sessions or 1))
-
-        with _sessions_lock:
-            if session_id not in sessions:
-                while len(sessions) >= max_sessions:
-                    oldest, _ = sessions.popitem(last=False)
-                    session_owners.pop(oldest, None)
-
-                sessions[session_id] = client.chats.create(
-                    model=active_model,
-                    history=chat_history if chat_history else None,
-                    config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_PROMPT,
-                        tools=TOOLS,
-                    ),
-                )
-                session_owners[session_id] = effective_hash
-            else:
-                sessions.move_to_end(session_id)
-            chat = sessions[session_id]
-
+        key_hash_token = set_current_key_hash(effective_hash)
         try:
-            response = chat.send_message(message)
-        except Exception as e:
-            error_msg = str(e)
-            fallback_candidates = [m for m in settings.fallback_models if m != active_model]
-            if "503" in error_msg or "UNAVAILABLE" in error_msg or "high demand" in error_msg:
-                fallback_succeeded = False
-                for fb_model in fallback_candidates:
-                    logger.warning(
-                        "Model %s unavailable due to high demand (503). Falling back to %s.",
-                        active_model,
-                        fb_model,
-                    )
-                    try:
-                        fallback_chat = client.chats.create(
-                            model=fb_model,
-                            history=chat_history if chat_history else None,
-                            config=types.GenerateContentConfig(
-                                system_instruction=SYSTEM_PROMPT,
-                                tools=TOOLS,
-                            ),
-                        )
-                        response = fallback_chat.send_message(message)
-                        with _sessions_lock:
-                            sessions[session_id] = fallback_chat
-                        chat = fallback_chat
-                        active_model = fb_model
-                        fallback_succeeded = True
-                        break
-                    except Exception as fb_err:
-                        logger.error("Fallback model %s also failed: %s", fb_model, fb_err)
+            # Check database ownership for existing session
+            past_history = memory_service.get_history(session_id, key_hash=effective_hash)
+            if past_history is None:
+                # If session already exists in DB for a different key_hash, reject with 404
+                if memory_service.session_exists(session_id):
+                    raise HTTPException(status_code=404, detail="Session not found.")
 
-                if not fallback_succeeded:
-                    suggested_fallback = fallback_candidates[0] if fallback_candidates else "gemini-3.5-flash-lite"
+            client = get_gemini_client()
+            if client is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Gemini API is not configured. Please set GEMINI_API_KEY in the server environment.",
+                )
+
+            chat_history = []
+            if past_history:
+                for item in past_history:
+                    role = "user" if item["role"] == "user" else "model"
+                    chat_history.append(
+                        types.Content(
+                            role=role,
+                            parts=[types.Part.from_text(text=item["text"])]
+                        )
+                    )
+
+            active_model = settings.gemini_model
+            max_sessions = max(1, int(settings.max_sessions or 1))
+
+            with _sessions_lock:
+                if session_id not in sessions:
+                    while len(sessions) >= max_sessions:
+                        oldest, _ = sessions.popitem(last=False)
+                        session_owners.pop(oldest, None)
+
+                    sessions[session_id] = client.chats.create(
+                        model=active_model,
+                        history=chat_history if chat_history else None,
+                        config=types.GenerateContentConfig(
+                            system_instruction=SYSTEM_PROMPT,
+                            tools=TOOLS,
+                        ),
+                    )
+                    session_owners[session_id] = effective_hash
+                else:
+                    sessions.move_to_end(session_id)
+                chat = sessions[session_id]
+
+            try:
+                response = chat.send_message(message)
+            except Exception as e:
+                error_msg = str(e)
+                fallback_candidates = [m for m in settings.fallback_models if m != active_model]
+                if "503" in error_msg or "UNAVAILABLE" in error_msg or "high demand" in error_msg:
+                    fallback_succeeded = False
+                    for fb_model in fallback_candidates:
+                        logger.warning(
+                            "Model %s unavailable due to high demand (503). Falling back to %s.",
+                            active_model,
+                            fb_model,
+                        )
+                        try:
+                            fallback_chat = client.chats.create(
+                                model=fb_model,
+                                history=chat_history if chat_history else None,
+                                config=types.GenerateContentConfig(
+                                    system_instruction=SYSTEM_PROMPT,
+                                    tools=TOOLS,
+                                ),
+                            )
+                            response = fallback_chat.send_message(message)
+                            with _sessions_lock:
+                                sessions[session_id] = fallback_chat
+                            chat = fallback_chat
+                            active_model = fb_model
+                            fallback_succeeded = True
+                            break
+                        except Exception as fb_err:
+                            logger.error("Fallback model %s also failed: %s", fb_model, fb_err)
+
+                    if not fallback_succeeded:
+                        suggested_fallback = fallback_candidates[0] if fallback_candidates else "gemini-3.5-flash-lite"
+                        friendly_err = (
+                            f"⚠️ **Google Gemini Service Unavailable for `{active_model}` (503)**\n\n"
+                            "This model is currently experiencing temporary high demand spikes on Google's servers.\n\n"
+                            "**How to resolve:**\n"
+                            "- Please try your request again in a few moments, or\n"
+                            f"- Set `GEMINI_MODEL={suggested_fallback}` in your `.env` for immediate low-latency responses."
+                        )
+                        return {
+                            "session_id": session_id,
+                            "reply": friendly_err,
+                            "tools_executed": [],
+                        }
+                elif "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
                     friendly_err = (
-                        f"⚠️ **Google Gemini Service Unavailable for `{active_model}` (503)**\n\n"
-                        "This model is currently experiencing temporary high demand spikes on Google's servers.\n\n"
+                        f"⚠️ **Gemini API Quota Exceeded for `{active_model}`**\n\n"
+                        "Your Google Gemini API free-tier quota has been exhausted for this model.\n\n"
                         "**How to resolve:**\n"
-                        "- Please try your request again in a few moments, or\n"
-                        f"- Set `GEMINI_MODEL={suggested_fallback}` in your `.env` for immediate low-latency responses."
+                        "- Replace `GEMINI_API_KEY` in your `.env` file with a new key from [Google AI Studio](https://aistudio.google.com/).\n"
+                        "- Or switch to another model in `.env` (e.g. via `GEMINI_MODEL`).\n"
+                        "- Then restart the application."
                     )
                     return {
                         "session_id": session_id,
                         "reply": friendly_err,
                         "tools_executed": [],
                     }
-            elif "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
-                friendly_err = (
-                    f"⚠️ **Gemini API Quota Exceeded for `{active_model}`**\n\n"
-                    "Your Google Gemini API free-tier quota has been exhausted for this model.\n\n"
-                    "**How to resolve:**\n"
-                    "- Replace `GEMINI_API_KEY` in your `.env` file with a new key from [Google AI Studio](https://aistudio.google.com/).\n"
-                    "- Or switch to another model in `.env` (e.g. via `GEMINI_MODEL`).\n"
-                    "- Then restart the application."
-                )
-                return {
-                    "session_id": session_id,
-                    "reply": friendly_err,
-                    "tools_executed": [],
-                }
-            else:
-                raise
-
-        tools_executed = []
-        loop_count = 0
-
-        # Automatic tool execution loop
-        while getattr(response, "function_calls", None) and loop_count < MAX_TOOL_LOOPS:
-            loop_count += 1
-            function_responses = []
-
-            for call in response.function_calls:
-                tool_name = getattr(call, "name", "unknown")
-                tool_args = getattr(call, "args", {}) or {}
-                result_str = execute_tool_call(call)
-
-                # Cap tool output returned to model at MAX_TOOL_OUTPUT_CHARS
-                if len(result_str) > MAX_TOOL_OUTPUT_CHARS:
-                    result_str = (
-                        result_str[:MAX_TOOL_OUTPUT_CHARS]
-                        + f"\n... [Truncated: tool output exceeded {MAX_TOOL_OUTPUT_CHARS} characters]"
-                    )
-
-                tools_executed.append({
-                    "tool": tool_name,
-                    "args": dict(tool_args) if isinstance(tool_args, dict) else str(tool_args),
-                    "result_snippet": result_str[:200]
-                })
-
-                function_responses.append(
-                    types.Part.from_function_response(
-                        name=tool_name,
-                        response={"result": result_str}
-                    )
-                )
-
-            if function_responses:
-                try:
-                    response = chat.send_message(function_responses)
-                except Exception as e:
-                    _evict_memory_chat(session_id)
-                    error_msg = str(e)
-                    if "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
-                        friendly_err = (
-                            "⚠️ **Gemini API Quota Exceeded during tool execution**\n\n"
-                            "Rate limit reached on model `" + active_model + "`. Please update your API key in `.env`."
-                        )
-                        return {
-                            "session_id": session_id,
-                            "reply": friendly_err,
-                            "tools_executed": tools_executed,
-                        }
-                    if "503" in error_msg or "UNAVAILABLE" in error_msg or "high demand" in error_msg:
-                        friendly_err = (
-                            "⚠️ **Google Gemini Service Unavailable during tool execution (503)**\n\n"
-                            "Model `" + active_model + "` experienced high demand spikes on Google's servers. Please try again in a few moments."
-                        )
-                        return {
-                            "session_id": session_id,
-                            "reply": friendly_err,
-                            "tools_executed": tools_executed,
-                        }
+                else:
                     raise
-            else:
-                break
 
-        if getattr(response, "function_calls", None):
-            # Finalize in-flight function-calling state or evict broken live Chat
-            try:
-                response = chat.send_message(
-                    "Tool step limit reached. Summarize what you observed from the executed tools in plain text without calling additional tools."
-                )
-                if getattr(response, "function_calls", None):
+            tools_executed = []
+            loop_count = 0
+
+            # Automatic tool execution loop
+            while getattr(response, "function_calls", None) and loop_count < MAX_TOOL_LOOPS:
+                loop_count += 1
+                function_responses = []
+
+                for call in response.function_calls:
+                    tool_name = getattr(call, "name", "unknown")
+                    tool_args = getattr(call, "args", {}) or {}
+                    result_str = execute_tool_call(call)
+
+                    # Cap tool output returned to model at MAX_TOOL_OUTPUT_CHARS
+                    if len(result_str) > MAX_TOOL_OUTPUT_CHARS:
+                        result_str = (
+                            result_str[:MAX_TOOL_OUTPUT_CHARS]
+                            + f"\n... [Truncated: tool output exceeded {MAX_TOOL_OUTPUT_CHARS} characters]"
+                        )
+
+                    tools_executed.append({
+                        "tool": tool_name,
+                        "args": dict(tool_args) if isinstance(tool_args, dict) else str(tool_args),
+                        "result_snippet": result_str[:200]
+                    })
+
+                    function_responses.append(
+                        types.Part.from_function_response(
+                            name=tool_name,
+                            response={"result": result_str}
+                        )
+                    )
+
+                if function_responses:
+                    try:
+                        response = chat.send_message(function_responses)
+                    except Exception as e:
+                        _evict_memory_chat(session_id)
+                        error_msg = str(e)
+                        if "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
+                            friendly_err = (
+                                "⚠️ **Gemini API Quota Exceeded during tool execution**\n\n"
+                                "Rate limit reached on model `" + active_model + "`. Please update your API key in `.env`."
+                            )
+                            return {
+                                "session_id": session_id,
+                                "reply": friendly_err,
+                                "tools_executed": tools_executed,
+                            }
+                        if "503" in error_msg or "UNAVAILABLE" in error_msg or "high demand" in error_msg:
+                            friendly_err = (
+                                "⚠️ **Google Gemini Service Unavailable during tool execution (503)**\n\n"
+                                "Model `" + active_model + "` experienced high demand spikes on Google's servers. Please try again in a few moments."
+                            )
+                            return {
+                                "session_id": session_id,
+                                "reply": friendly_err,
+                                "tools_executed": tools_executed,
+                            }
+                        raise
+                else:
+                    break
+
+            pending_calls = getattr(response, "function_calls", None)
+            if pending_calls:
+                # Close pending function_call turn properly with function_response parts before summarizing
+                try:
+                    limit_responses = [
+                        types.Part.from_function_response(
+                            name=getattr(c, "name", "tool"),
+                            response={"result": "Tool step limit reached. Summarize what you observed without calling additional tools."},
+                        )
+                        for c in pending_calls
+                    ]
+                    response = chat.send_message(limit_responses)
+                    if getattr(response, "function_calls", None):
+                        _evict_memory_chat(session_id)
+                except Exception:
                     _evict_memory_chat(session_id)
-            except Exception:
-                _evict_memory_chat(session_id)
-                response = None
+                    response = None
 
-        reply_text = (getattr(response, "text", None) if response is not None else None) or (
-            "Reached maximum tool execution steps; partial tool results have been collected."
-        )
+            reply_text = (getattr(response, "text", None) if response is not None else None) or (
+                "Reached maximum tool execution steps; partial tool results have been collected."
+            )
 
-        # Persist paired user and model turns only after successful turn completion
-        try:
-            memory_service.save_message(session_id, "user", message, key_hash=effective_hash)
-            memory_service.save_message(session_id, "model", reply_text, key_hash=effective_hash)
-        except PermissionError:
-            raise HTTPException(status_code=404, detail="Session not found.")
+            # Persist paired user and model turns only after successful turn completion
+            try:
+                memory_service.save_message(session_id, "user", message, key_hash=effective_hash)
+                memory_service.save_message(session_id, "model", reply_text, key_hash=effective_hash)
+            except PermissionError:
+                raise HTTPException(status_code=404, detail="Session not found.")
 
-        return {
-            "session_id": session_id,
-            "reply": reply_text,
-            "tools_executed": tools_executed
-        }
+            return {
+                "session_id": session_id,
+                "reply": reply_text,
+                "tools_executed": tools_executed
+            }
+        finally:
+            current_key_hash.reset(key_hash_token)
 
 
 def list_sessions(key_hash: str = ""):

@@ -55,7 +55,7 @@ def test_static_files():
 def test_health_endpoint(monkeypatch):
     from app.config.settings import settings
 
-    # Unauthenticated caller must not receive model name
+    # Unauthenticated and authenticated /health must never act as a key oracle or disclose model/is_admin
     monkeypatch.setattr(settings, "app_api_key", "health-test-secret-key-123456")
     response = client.get("/health")
     assert response.status_code == 200
@@ -63,16 +63,28 @@ def test_health_endpoint(monkeypatch):
     assert data["status"] == "healthy"
     assert "version" in data
     assert "model" not in data
+    assert "is_admin" not in data
     assert "gemini_configured" in data
 
-    # Authenticated caller receives model name
     auth_response = client.get(
         "/health",
         headers={"Authorization": "Bearer health-test-secret-key-123456"},
     )
     assert auth_response.status_code == 200
-    auth_data = auth_response.json()
-    assert auth_data["model"] == settings.gemini_model
+    assert "model" not in auth_response.json()
+    assert "is_admin" not in auth_response.json()
+
+    # Authenticated /auth/status requires Bearer auth and discloses caller metadata cleanly
+    assert client.get("/auth/status").status_code == 401
+    status_res = client.get(
+        "/auth/status",
+        headers={"Authorization": "Bearer health-test-secret-key-123456"},
+    )
+    assert status_res.status_code == 200
+    status_data = status_res.json()
+    assert status_data["model"] == settings.gemini_model
+    assert status_data["is_admin"] is True
+    assert status_data["authenticated"] is True
 
 
 def test_home_includes_version():

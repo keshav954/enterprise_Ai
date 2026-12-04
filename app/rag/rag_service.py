@@ -16,10 +16,10 @@ from app.rag.document_loader import (
     KNOWLEDGE_BASE_DIR,
     PROJECT_ROOT,
     SUPPORTED_EXTENSIONS,
-    build_documents,
     extract_csv_text,
     extract_docx_text,
     extract_pdf_pages,
+    iter_kb_documents,
 )
 from app.rag.vector_store import (
     build_vector_index,
@@ -170,24 +170,20 @@ def rebuild_knowledge_base() -> str:
 
 def knowledge_base_stats() -> Dict[str, Any]:
     """
-    Return lightweight knowledge-base statistics without re-parsing all files
-    when the vector index already holds embeddings.
+    Return lightweight knowledge-base statistics without synchronously re-parsing files.
     """
     KNOWLEDGE_BASE_DIR.mkdir(parents=True, exist_ok=True)
     sources = []
-    for file_path in sorted(KNOWLEDGE_BASE_DIR.rglob("*")):
-        if file_path.is_file() and file_path.suffix.lower() in SUPPORTED_EXTENSIONS:
-            try:
-                rel_source = str(file_path.relative_to(PROJECT_ROOT))
-            except ValueError:
-                rel_source = f"knowledge_base/{file_path.name}"
-            sources.append(rel_source)
+    for file_path in iter_kb_documents(KNOWLEDGE_BASE_DIR):
+        try:
+            rel_source = file_path.relative_to(PROJECT_ROOT).as_posix()
+        except ValueError:
+            rel_source = f"knowledge_base/{file_path.name}"
+        sources.append(rel_source)
 
     vstats = vector_store_stats()
     chunk_count = int(vstats.get("total_vectors", 0))
-    if chunk_count == 0 and sources:
-        # Fallback only before first index build so callers still observe parsed chunks
-        chunk_count = len(build_documents())
+    index_status = "ready" if (chunk_count > 0 or not sources) else "empty_or_building"
 
     return {
         "knowledge_base_directory": str(KNOWLEDGE_BASE_DIR),
@@ -195,6 +191,7 @@ def knowledge_base_stats() -> Dict[str, Any]:
         "documents_count": len(sources),
         "chunks": chunk_count,
         "chunks_count": chunk_count,
+        "index_status": index_status,
         "sources": sources,
     }
 

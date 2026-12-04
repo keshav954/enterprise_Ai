@@ -6,7 +6,7 @@ Extracts text with page, section, and source metadata.
 import csv
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +111,37 @@ def extract_csv_text(file_path: Path) -> str:
     return "\n".join(lines)
 
 
+def iter_kb_documents(kb_dir: Optional[Path] = None) -> list[Path]:
+    """
+    Safely enumerate supported files under kb_dir, skipping hidden paths,
+    sensitive filenames, and any symlinks that resolve outside kb_dir.
+    """
+    base_dir = kb_dir or KNOWLEDGE_BASE_DIR
+    if not base_dir.exists():
+        return []
+    resolved_kb = base_dir.resolve()
+    from app.tools.workspace_tools import _is_hidden_rel_path, is_sensitive_filename
+
+    valid_files: list[Path] = []
+    for file_path in sorted(base_dir.rglob("*")):
+        try:
+            rel_path = file_path.relative_to(base_dir)
+        except ValueError:
+            continue
+        if _is_hidden_rel_path(rel_path) or is_sensitive_filename(file_path.name):
+            continue
+        if file_path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            continue
+        try:
+            resolved = file_path.resolve()
+        except Exception:
+            continue
+        if not resolved.is_relative_to(resolved_kb) or not resolved.is_file():
+            continue
+        valid_files.append(file_path)
+    return valid_files
+
+
 def build_documents() -> list[dict[str, Any]]:
     """
     Read all supported documents in KNOWLEDGE_BASE_DIR and split them into indexed chunks.
@@ -119,16 +150,11 @@ def build_documents() -> list[dict[str, Any]]:
     KNOWLEDGE_BASE_DIR.mkdir(parents=True, exist_ok=True)
     documents: list[dict[str, Any]] = []
 
-    for file_path in sorted(KNOWLEDGE_BASE_DIR.rglob("*")):
-        if not file_path.is_file():
-            continue
-
+    for file_path in iter_kb_documents(KNOWLEDGE_BASE_DIR):
         ext = file_path.suffix.lower()
-        if ext not in SUPPORTED_EXTENSIONS:
-            continue
 
         try:
-            rel_source = str(file_path.relative_to(PROJECT_ROOT))
+            rel_source = file_path.relative_to(PROJECT_ROOT).as_posix()
         except ValueError:
             rel_source = f"knowledge_base/{file_path.name}"
 

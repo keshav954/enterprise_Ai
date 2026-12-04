@@ -58,7 +58,8 @@ def test_build_documents_and_stats(seed_kb_samples):
 
     stats = knowledge_base_stats()
     assert stats["documents"] >= 1
-    assert stats["chunks"] >= 1
+    assert stats["chunks"] == 0
+    assert stats["index_status"] == "empty_or_building"
     assert any("company_handbook.md" in src for src in stats["sources"])
 
 

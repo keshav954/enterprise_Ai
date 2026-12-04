@@ -30,7 +30,11 @@ from app.tools.workflow_tools import (
 )
 from app.tools.workspace_tools import get_current_key_hash, set_current_key_hash
 
-router = APIRouter(prefix="/workflows", tags=["Workflows & Orchestration"])
+router = APIRouter(
+    prefix="/workflows",
+    tags=["Workflows & Orchestration"],
+    dependencies=[Depends(verify_api_token)],
+)
 
 
 TASK_ID_PATTERN = r"^[A-Za-z0-9_-]{3,64}$"
@@ -172,6 +176,8 @@ def submit_approval(req: ApprovalDecisionRequest, task_id: str = APIPath(..., pa
         raise HTTPException(status_code=404, detail=f"Workflow '{task_id}' not found.")
 
     msg = approve_task_step(task_id, req.approved)
+    if msg.startswith("❌ Workflow ") and "already verified" in msg:
+        raise HTTPException(status_code=409, detail=msg)
     return {"task_id": task_id, "approved": req.approved, "message": msg, "workflow": get_workflow_copy(task_id, current_hash)}
 
 
@@ -188,6 +194,8 @@ def verify_workflow(req: VerifyRequest, task_id: str = APIPath(..., pattern=TASK
         raise HTTPException(status_code=404, detail=f"Workflow '{task_id}' not found.")
 
     msg = verify_task_result(task_id, req.verification_criteria)
+    if msg.startswith(("❌ Cannot verify", "⚠️ Cannot verify")):
+        raise HTTPException(status_code=409, detail=msg)
     return {"task_id": task_id, "message": msg, "workflow": get_workflow_copy(task_id, current_hash)}
 
 
@@ -201,6 +209,8 @@ def trigger_tests(req: TestRunRequest, request: Request = None):
         set_current_admin(is_admin_request(request))
 
     result = run_project_tests(test_target=req.test_target or "tests/")
+    if result.startswith("Access Denied:"):
+        raise HTTPException(status_code=400, detail=result)
     return {"result": result}
 
 

@@ -15,12 +15,15 @@ def _should_skip_workspace_path(path, ws, resolved_workspace) -> bool:
         or "__pycache__" in rel.parts
     ):
         return True
-    if path.is_symlink():
-        try:
-            if not path.resolve().is_relative_to(resolved_workspace):
-                return True
-        except Exception:
+    try:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(resolved_workspace):
             return True
+        resolved_rel = resolved.relative_to(resolved_workspace)
+        if _is_hidden_rel_path(resolved_rel) or is_sensitive_filename(resolved.name):
+            return True
+    except Exception:
+        return True
     return False
 
 

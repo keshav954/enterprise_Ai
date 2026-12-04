@@ -66,7 +66,7 @@ def get_workspace_dir() -> Path:
         for seed_dir in (WORKSPACE_DIR, samples_ws):
             if seed_dir.exists():
                 for base_seed in seed_dir.iterdir():
-                    if base_seed.is_file() and not base_seed.name.startswith("."):
+                    if not base_seed.is_symlink() and base_seed.is_file() and not base_seed.name.startswith("."):
                         target_seed = user_workspace / base_seed.name
                         if not target_seed.exists():
                             try:
@@ -180,12 +180,17 @@ def safe_workspace_path(path_str: str) -> Path:
     if not resolved_target.is_relative_to(resolved_workspace):
         raise PermissionError("Access Denied: Path escapes the sandboxed workspace.")
 
-    # Check for symlink escapes along all components
+    # Check for symlink escapes along all components and disallow dotfile escapes
+    if _is_hidden_rel_path(Path(normalized_str)):
+        raise PermissionError("Access Denied: Access to hidden files or folders is forbidden.")
+
     curr = target_path
     while curr != ws and curr.parent != curr:
         if curr.is_symlink():
             if not curr.resolve().is_relative_to(resolved_workspace):
                 raise PermissionError("Access Denied: Symlink escapes workspace boundary.")
+            if _is_hidden_rel_path(curr.resolve().relative_to(resolved_workspace)):
+                raise PermissionError("Access Denied: Hidden symlink target is forbidden.")
         curr = curr.parent
 
     # Check sensitive files case-insensitively
@@ -242,6 +247,7 @@ def read_workspace_file(filename: str):
 def write_workspace_file(filename: str, content: str):
     """
     Creates or overwrites a file, capped at 1 MB.
+    In agent mode, overwriting an existing file requires prior human approval.
     """
     try:
         content_bytes = len(content.encode("utf-8"))
@@ -249,9 +255,29 @@ def write_workspace_file(filename: str, content: str):
             return "Error: Content exceeds maximum allowed file size of 1 MB."
 
         target_path = safe_workspace_path(filename)
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(target_path, "w", encoding="utf-8") as f:
-            f.write(content)
+        if target_path.is_dir():
+            return "Cannot write to a directory."
+
+        agent_mode = is_agent_execution()
+        reserved_task_id: str | None = None
+        if agent_mode and target_path.exists():
+            from app.tools.workflow_tools import reserve_human_approval, restore_human_approval
+
+            reserved_task_id = reserve_human_approval(get_current_key_hash(), target_path=filename)
+            if not reserved_task_id:
+                return (
+                    "Approval Required: Overwriting existing workspace files requires explicit prior human approval "
+                    "in the Approvals workflow panel before execution."
+                )
+
+        try:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(target_path, "w", encoding="utf-8") as f:
+                f.write(content)
+        except Exception:
+            if reserved_task_id:
+                restore_human_approval(reserved_task_id, get_current_key_hash())
+            raise
 
         return f"Successfully wrote '{filename}'."
     except (PermissionError, ValueError):
@@ -266,6 +292,8 @@ def append_workspace_file(filename: str, content: str):
     """
     try:
         target_path = safe_workspace_path(filename)
+        if target_path.is_dir():
+            return "Cannot write to a directory."
         current_size = target_path.stat().st_size if target_path.exists() else 0
         content_bytes = len(content.encode("utf-8"))
         if current_size + content_bytes > MAX_FILE_BYTES:
@@ -288,26 +316,33 @@ def delete_workspace_file(filename: str):
     """
     try:
         agent_mode = is_agent_execution()
+        reserved_task_id: str | None = None
         if agent_mode:
-            from app.tools.workflow_tools import has_active_human_approval
+            from app.tools.workflow_tools import reserve_human_approval, restore_human_approval
 
-            if not has_active_human_approval(get_current_key_hash()):
+            reserved_task_id = reserve_human_approval(get_current_key_hash(), target_path=filename)
+            if not reserved_task_id:
                 return (
                     "Approval Required: Deleting workspace files requires explicit prior human approval "
                     "in the Approvals workflow panel before execution."
                 )
 
-        target_path = safe_workspace_path(filename)
-        if not target_path.exists():
-            return "File not found."
-        if target_path.is_dir():
-            return "Cannot delete a directory."
+        try:
+            target_path = safe_workspace_path(filename)
+            if not target_path.exists():
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "File not found."
+            if target_path.is_dir():
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "Cannot delete a directory."
 
-        target_path.unlink()
-        if agent_mode:
-            from app.tools.workflow_tools import consume_human_approval
-
-            consume_human_approval(get_current_key_hash())
+            target_path.unlink()
+        except Exception:
+            if reserved_task_id:
+                restore_human_approval(reserved_task_id, get_current_key_hash())
+            raise
         return f"Successfully deleted '{filename}'."
     except (PermissionError, ValueError):
         return "Access Denied."
@@ -335,26 +370,33 @@ def delete_workspace_folder(foldername: str):
     """
     try:
         agent_mode = is_agent_execution()
+        reserved_task_id: str | None = None
         if agent_mode:
-            from app.tools.workflow_tools import has_active_human_approval
+            from app.tools.workflow_tools import reserve_human_approval, restore_human_approval
 
-            if not has_active_human_approval(get_current_key_hash()):
+            reserved_task_id = reserve_human_approval(get_current_key_hash(), target_path=foldername)
+            if not reserved_task_id:
                 return (
                     "Approval Required: Deleting workspace folders requires explicit prior human approval "
                     "in the Approvals workflow panel before execution."
                 )
 
-        target_path = safe_workspace_path(foldername)
-        if not target_path.exists():
-            return "Folder not found."
-        if not target_path.is_dir():
-            return "This is not a folder."
+        try:
+            target_path = safe_workspace_path(foldername)
+            if not target_path.exists():
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "Folder not found."
+            if not target_path.is_dir():
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "This is not a folder."
 
-        target_path.rmdir()
-        if agent_mode:
-            from app.tools.workflow_tools import consume_human_approval
-
-            consume_human_approval(get_current_key_hash())
+            target_path.rmdir()
+        except Exception:
+            if reserved_task_id:
+                restore_human_approval(reserved_task_id, get_current_key_hash())
+            raise
         return f"Successfully deleted folder '{foldername}'."
     except (PermissionError, ValueError):
         return "Access Denied."
@@ -398,7 +440,7 @@ def rename_workspace_item(old_name: str, new_name: str):
 
 def move_workspace_item(source: str, destination: str):
     """
-    Moves a file or folder to another location within workspace.
+    Moves a file or folder to another location within workspace without overwriting existing targets.
     """
     try:
         source_path = safe_workspace_path(source)
@@ -406,10 +448,16 @@ def move_workspace_item(source: str, destination: str):
 
         if not source_path.exists():
             return "Source not found."
+        if destination_path.exists():
+            return "Destination already exists."
 
         resolved_workspace = get_workspace_dir().resolve()
         if source_path.is_dir():
+            if destination_path == source_path or destination_path.is_relative_to(source_path):
+                return "Error: Cannot move a directory into itself."
             _validate_tree_for_transfer(source_path, resolved_workspace)
+        elif source_path.is_symlink():
+            return "Access Denied."
         elif source_path.stat().st_size > MAX_FILE_BYTES:
             return "Error: File exceeds maximum allowed size of 1 MB."
 
@@ -426,7 +474,7 @@ def move_workspace_item(source: str, destination: str):
 
 def copy_workspace_item(source: str, destination: str):
     """
-    Copies a file or folder within workspace without following symlinks outside bounds.
+    Copies a file or folder within workspace without overwriting targets or following symlinks outside bounds.
     """
     try:
         source_path = safe_workspace_path(source)
@@ -434,17 +482,22 @@ def copy_workspace_item(source: str, destination: str):
 
         if not source_path.exists():
             return "Source not found."
+        if destination_path.exists():
+            return "Destination already exists."
 
         resolved_workspace = get_workspace_dir().resolve()
-        destination_path.parent.mkdir(parents=True, exist_ok=True)
         if source_path.is_dir():
+            if destination_path == source_path or destination_path.is_relative_to(source_path):
+                return "Error: Cannot copy a directory into itself."
             _validate_tree_for_transfer(source_path, resolved_workspace)
+            destination_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(source_path, destination_path, symlinks=True, dirs_exist_ok=True)
         else:
             if source_path.is_symlink():
                 return "Access Denied."
             if source_path.stat().st_size > MAX_FILE_BYTES:
                 return "Error: File exceeds maximum allowed size of 1 MB."
+            destination_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_path, destination_path)
 
         return f"Successfully copied '{source}' to '{destination}'."
@@ -502,7 +555,7 @@ def workspace_summary():
                 continue
         if path.is_dir():
             folders += 1
-        else:
+        elif path.is_file():
             files += 1
             ext = path.suffix.lower()
             extensions[ext] = extensions.get(ext, 0) + 1
@@ -560,7 +613,7 @@ def count_workspace_files():
                 continue
         if item.is_file():
             files += 1
-        else:
+        elif item.is_dir():
             folders += 1
 
     return {"files": files, "folders": folders}

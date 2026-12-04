@@ -65,6 +65,10 @@ def _prune_stale_callers(tracker: Dict[str, List[float]], window_start: float) -
     stale = [k for k, ts_list in tracker.items() if not any(t > window_start for t in ts_list)]
     for k in stale:
         tracker.pop(k, None)
+    if len(tracker) > _MAX_TRACKER_KEYS:
+        excess = len(tracker) - _MAX_TRACKER_KEYS
+        for k in sorted(tracker, key=lambda key: max(tracker[key]) if tracker[key] else 0.0)[:excess]:
+            tracker.pop(k, None)
 
 
 def _check_and_consume_limits(
@@ -72,7 +76,7 @@ def _check_and_consume_limits(
     checks: List[Tuple[int, Dict[str, List[float]]]],
 ) -> bool:
     """Atomically verify all sliding-window rate limits before consuming quota."""
-    now = time.time()
+    now = time.monotonic()
     window_start = now - 60.0
 
     with _rate_lock:
@@ -248,7 +252,7 @@ async def heavy_rate_limiter(request: Request) -> bool:
     return _check_and_consume_limits(
         _caller_id(request),
         [
-            (max(0, int(settings.rate_limit_heavy_per_min)), _heavy_rate_limits),
+            (settings.effective_heavy_rate_limit, _heavy_rate_limits),
             (settings.effective_rate_limit, _rate_limits),
         ],
     )

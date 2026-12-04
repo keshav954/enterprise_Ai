@@ -12,6 +12,7 @@ import pandas as pd
 import plotly.express as px
 
 from app.tools.workspace_tools import (
+    _is_hidden_rel_path,
     get_current_key_hash,
     get_workspace_dir,
     is_sensitive_filename,
@@ -45,54 +46,55 @@ def get_charts_dir() -> Path:
 
 
 def _resolve_data_path(filename: str) -> Optional[Path]:
-    """Find file in workspace or knowledge_base securely, rejecting traversal and symlink escapes."""
-    clean_str = str(filename).strip()
+    """Find file in workspace, fixtures, or knowledge_base securely, rejecting traversal and symlink escapes."""
+    clean_str = str(filename or "").strip()
     if (
-        clean_str.startswith("/")
+        not clean_str
+        or clean_str.startswith("/")
         or clean_str.startswith("\\")
         or Path(clean_str).is_absolute()
         or (len(clean_str) > 1 and clean_str[1] == ":")
+        or ":" in clean_str
     ):
         return None
 
     normalized_str = clean_str.replace("\\", "/")
-    if ".." in normalized_str.split("/"):
+    parts = [p for p in normalized_str.split("/") if p and p != "."]
+    if (
+        ".." in normalized_str.split("/")
+        or _is_hidden_rel_path(Path(normalized_str))
+        or any(p.endswith(".") for p in parts)
+    ):
         return None
 
-    ws = get_workspace_dir()
-    resolved_workspace = ws.resolve()
-    target = (ws / normalized_str).resolve()
-    if (
-        target.is_relative_to(resolved_workspace)
-        and target.exists()
-        and target.is_file()
-        and not is_sensitive_filename(target.name)
-    ):
-        return target
+    def _safe_candidate(root_dir: Path) -> Optional[Path]:
+        resolved_root = root_dir.resolve()
+        raw_target = root_dir / normalized_str
+        target = raw_target.resolve()
+        if (
+            target.is_relative_to(resolved_root)
+            and target.exists()
+            and target.is_file()
+            and not _is_hidden_rel_path(target.relative_to(resolved_root))
+            and not is_sensitive_filename(target.name)
+            and not is_sensitive_filename(raw_target.name)
+        ):
+            return target
+        return None
 
-    # Check tests/fixtures as fallback (e.g. for test datasets)
-    fixtures_dir = (PROJECT_ROOT / "tests" / "fixtures").resolve()
-    fixtures_target = (fixtures_dir / normalized_str).resolve()
-    if (
-        fixtures_target.is_relative_to(fixtures_dir)
-        and fixtures_target.exists()
-        and fixtures_target.is_file()
-        and not is_sensitive_filename(fixtures_target.name)
-    ):
-        return fixtures_target
+    return (
+        _safe_candidate(get_workspace_dir())
+        or _safe_candidate(PROJECT_ROOT / "tests" / "fixtures")
+        or _safe_candidate(PROJECT_ROOT / "knowledge_base")
+    )
 
-    # Check knowledge_base as fallback
-    kb_dir = (PROJECT_ROOT / "knowledge_base").resolve()
-    kb_target = (kb_dir / normalized_str).resolve()
-    if (
-        kb_target.is_relative_to(kb_dir)
-        and kb_target.exists()
-        and kb_target.is_file()
-        and not is_sensitive_filename(kb_target.name)
-    ):
-        return kb_target
 
-    return None
+def _read_csv_with_fallback(file_path: Path) -> pd.DataFrame:
+    """Read CSV trying UTF-8 first and falling back to latin-1 for legacy spreadsheets."""
+    try:
+        return pd.read_csv(file_path, encoding="utf-8")
+    except UnicodeDecodeError:
+        return pd.read_csv(file_path, encoding="latin-1")
 
 
 def _profile_dataframe(label: str, df: pd.DataFrame) -> str:
@@ -116,7 +118,7 @@ def _profile_dataframe(label: str, df: pd.DataFrame) -> str:
         unique_vals = int(df[col].nunique())
         output.append(f"| `{col}` | {dtype} | {non_null:,} | {pct_missing}% | {unique_vals:,} |")
 
-    numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+    numeric_cols = df.select_dtypes(include=[np.number], exclude=["timedelta"]).columns.tolist()
     if numeric_cols:
         output.append("\n#### Numeric Statistical Summary (Deterministic)")
         output.append("| Column | Total Sum | Mean | Median | Min | Max | Std Dev |")
@@ -142,7 +144,7 @@ def analyze_csv_file(filename: str) -> str:
         return f"File '{filename}' not found in workspace or knowledge base."
 
     try:
-        df = pd.read_csv(file_path)
+        df = _read_csv_with_fallback(file_path)
     except Exception as e:
         return f"Error reading CSV file '{filename}': {e}"
 
@@ -190,14 +192,14 @@ def calculate_data_summary(filename: str, group_by_column: str, metric_column: s
         return f"File '{filename}' not found."
 
     try:
-        df = pd.read_csv(file_path) if file_path.suffix.lower() == ".csv" else pd.read_excel(file_path)
+        df = _read_csv_with_fallback(file_path) if file_path.suffix.lower() == ".csv" else pd.read_excel(file_path)
     except Exception as e:
         return f"Error loading dataset: {e}"
 
     if group_by_column not in df.columns:
-        return f"Column '{group_by_column}' not found. Available: {', '.join(df.columns)}"
+        return f"Column '{group_by_column}' not found. Available: {', '.join(map(str, df.columns))}"
     if metric_column not in df.columns:
-        return f"Metric column '{metric_column}' not found. Available: {', '.join(df.columns)}"
+        return f"Metric column '{metric_column}' not found. Available: {', '.join(map(str, df.columns))}"
 
     agg_func = agg_func.lower().strip()
     valid_funcs = {"sum", "mean", "count", "min", "max", "std"}
@@ -205,8 +207,10 @@ def calculate_data_summary(filename: str, group_by_column: str, metric_column: s
         return f"Invalid aggregation function '{agg_func}'. Allowed: {', '.join(valid_funcs)}"
 
     try:
-        grouped = df.groupby(group_by_column)[metric_column].agg(agg_func).reset_index()
-        grouped = grouped.sort_values(by=metric_column, ascending=False)
+        result_col = f"__agg_{agg_func}__"
+        grouped_series = df.groupby(group_by_column)[metric_column].agg(agg_func)
+        grouped = grouped_series.reset_index(name=result_col)
+        grouped = grouped.sort_values(by=result_col, ascending=False)
     except Exception as e:
         return f"Aggregation failed: {e}"
 
@@ -219,7 +223,7 @@ def calculate_data_summary(filename: str, group_by_column: str, metric_column: s
     ]
 
     for _, row in grouped.head(20).iterrows():
-        val = row[metric_column]
+        val = row[result_col]
         formatted_val = f"{val:,.2f}" if isinstance(val, (int, float, np.number)) else str(val)
         output.append(f"| {row[group_by_column]} | {formatted_val} |")
 
@@ -240,7 +244,7 @@ def create_data_chart(filename: str, x_column: str, y_column: str, chart_type: s
         return f"File '{filename}' not found."
 
     try:
-        df = pd.read_csv(file_path) if file_path.suffix.lower() == ".csv" else pd.read_excel(file_path)
+        df = _read_csv_with_fallback(file_path) if file_path.suffix.lower() == ".csv" else pd.read_excel(file_path)
     except Exception as e:
         return f"Error loading file for chart: {e}"
 

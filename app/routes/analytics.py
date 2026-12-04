@@ -29,7 +29,7 @@ class CalculateRequest(BaseModel):
     filename: str = Field(..., description="CSV file name")
     group_by: str = Field(..., description="Column to group by")
     metric_column: str = Field(..., description="Numeric column to aggregate")
-    operation: str = Field("sum", description="Operation: sum, mean, min, max, count")
+    operation: str = Field("sum", description="Operation: sum, mean, min, max, count, std")
 
 
 @router.get("/datasets", dependencies=[Depends(rate_limiter)])
@@ -41,17 +41,21 @@ def list_datasets(request: Request = None):
             set_current_key_hash(key_hash)
 
     ws = get_workspace_dir()
+    resolved_ws = ws.resolve()
     ws.mkdir(parents=True, exist_ok=True)
     datasets = []
-    for ext in ["*.csv", "*.xlsx", "*.xls"]:
-        for f in ws.glob(ext):
-            stat = f.stat()
-            datasets.append({
-                "filename": f.name,
-                "size_bytes": stat.st_size,
-                "type": f.suffix.lstrip(".").upper(),
-                "last_modified": stat.st_mtime,
-            })
+    for f in sorted(ws.iterdir()):
+        if f.is_symlink() or not f.is_file() or f.suffix.lower() not in {".csv", ".xlsx", ".xls"}:
+            continue
+        if not f.resolve().is_relative_to(resolved_ws):
+            continue
+        stat = f.stat()
+        datasets.append({
+            "filename": f.name,
+            "size_bytes": stat.st_size,
+            "type": f.suffix.lstrip(".").upper(),
+            "last_modified": stat.st_mtime,
+        })
     return {"total": len(datasets), "datasets": datasets}
 
 
@@ -74,7 +78,10 @@ def analyze_dataset(req: AnalyzeRequest, request: Request = None):
         )
     if result.startswith(("File '", "Excel file '")) and "not found" in result:
         raise HTTPException(status_code=404, detail=result)
-    if result.startswith("Error reading "):
+    if (
+        result.startswith(("Error reading ", "Sheet '"))
+        or "contains no worksheets." in result
+    ):
         raise HTTPException(status_code=400, detail=result)
     return {"filename": req.filename, "analysis": result}
 
@@ -113,8 +120,12 @@ def list_reports(request: Request = None):
     reports_dir = get_reports_dir()
     charts_dir = get_charts_dir()
 
+    resolved_reports = reports_dir.resolve()
+    resolved_charts = charts_dir.resolve()
     reports = []
     for f in sorted(reports_dir.glob("*.md")):
+        if f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(resolved_reports):
+            continue
         reports.append({
             "name": f.name,
             "type": "markdown",
@@ -124,6 +135,8 @@ def list_reports(request: Request = None):
 
     charts = []
     for f in sorted(charts_dir.glob("*.html")):
+        if f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(resolved_charts):
+            continue
         charts.append({
             "name": f.name,
             "type": "html_chart",

@@ -1,6 +1,6 @@
 import logging
 import os
-import secrets
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -19,7 +19,7 @@ from app.routes.analytics import router as analytics_router
 from app.routes.chat import router as chat_router
 from app.routes.knowledge_base import router as knowledge_base_router
 from app.routes.workflows import router as workflows_router
-from app.security.guard import verify_api_key
+from app.security.guard import is_admin_request, rate_limiter, verify_api_key
 from app.services.gemini_service import verify_configured_model_availability
 from app.tools.company_tools import TOOLS
 
@@ -51,8 +51,7 @@ else:
 logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-
-
+REQUEST_ID_REGEX = re.compile(r"^[A-Za-z0-9._-]{1,64}\Z")
 PLACEHOLDER_SUBSTRINGS = ["your_", "change", "example", "secret_api_key"]
 
 
@@ -66,6 +65,8 @@ def validate_startup_security(current_settings=None):
     """
     s = current_settings or settings
     env = s.env.strip().lower()
+    if env == "prod":
+        raise RuntimeError("Invalid ENV='prod'. Use ENV=production instead of 'prod'.")
     is_prod = env == "production"
     valid_keys = s.all_api_keys
 
@@ -132,7 +133,7 @@ async def lifespan(app: FastAPI):
     validate_startup_security()
 
     # Production guard: Refuse to run GEMINI_FAKE in production
-    is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").lower() in ("1", "true", "yes")
+    is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").strip().lower() in ("1", "true", "yes")
     if settings.env.strip().lower() == "production" and is_fake:
         raise RuntimeError("GEMINI_FAKE test double is strictly forbidden when ENV=production.")
 
@@ -173,7 +174,8 @@ app = FastAPI(
 # --- Request-ID and Structured Logging Middleware --- #
 @app.middleware("http")
 async def request_id_and_logging_middleware(request: Request, call_next):
-    req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+    raw_req_id = (request.headers.get("X-Request-ID") or "").strip()
+    req_id = raw_req_id if REQUEST_ID_REGEX.fullmatch(raw_req_id) else uuid.uuid4().hex
     request.state.request_id = req_id
     start_time = time.time()
 
@@ -196,6 +198,7 @@ async def request_id_and_logging_middleware(request: Request, call_next):
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
                 "Referrer-Policy": "strict-origin-when-cross-origin",
+                "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
             },
         )
 
@@ -224,9 +227,8 @@ async def request_id_and_logging_middleware(request: Request, call_next):
 
 # --- CORS Middleware Configuration --- #
 raw_origins = settings.allowed_origins.strip()
-if raw_origins:
-    origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
-else:
+origins = [o.strip() for o in raw_origins.split(",") if o.strip()] if raw_origins else []
+if not origins:
     origins = ["http://localhost:8000", "http://127.0.0.1:8000"]
 
 # Never combine "*" with allow_credentials=True
@@ -258,7 +260,7 @@ async def home(request: Request):
     """
     Root endpoint: serves dashboard for browsers, requires auth for JSON API clients.
     """
-    accept = request.headers.get("accept", "")
+    accept = request.headers.get("accept", "").lower()
     if "text/html" in accept:
         return FileResponse(str(STATIC_DIR / "index.html"), headers={"Cache-Control": "no-cache"})
 
@@ -278,50 +280,31 @@ async def home(request: Request):
     }
 
 
-def _get_authenticated_key(request: Request) -> str | None:
-    """Return matched API key string if caller presented valid Bearer token, else None."""
-    valid_keys = settings.all_api_keys
-    if not valid_keys:
-        return None
-    auth = request.headers.get("Authorization", "")
-    if len(auth) < 7 or auth[:7].lower() != "bearer ":
-        return None
-    provided_key = auth[7:].strip()
-    for vk in valid_keys:
-        if secrets.compare_digest(provided_key, vk):
-            return provided_key
-    return None
-
-
-def _is_authenticated_caller(request: Request) -> bool:
-    """Return True if the request presents a valid Bearer token matching configured API keys."""
-    return _get_authenticated_key(request) is not None
-
-
 @app.get("/health")
-def health_check(request: Request):
-    """Health check endpoint for Docker / load-balancer probes and monitoring (auth exempt).
-    Model name and caller admin status are only disclosed to authenticated callers.
-    """
+def health_check():
+    """Health check endpoint for Docker / load-balancer probes and monitoring (auth exempt)."""
     has_real_key = is_configured_gemini_key(settings.gemini_api_key or os.getenv("GEMINI_API_KEY", ""))
-    is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").lower() in ("1", "true", "yes")
+    is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").strip().lower() in ("1", "true", "yes")
     auth_required = bool(settings.all_api_keys)
-    payload = {
+    return {
         "status": "healthy",
         "version": app.version,
         "gemini_configured": has_real_key,
         "gemini_fake": is_fake,
         "auth_required": auth_required,
     }
-    matched_key = _get_authenticated_key(request)
-    if matched_key is not None:
-        from app.security.guard import is_admin_key_string
 
-        payload["model"] = settings.gemini_model
-        payload["is_admin"] = is_admin_key_string(matched_key)
-    elif not auth_required and settings.env.strip().lower() == "development":
-        payload["is_admin"] = True
-    return payload
+
+@app.get("/auth/status", dependencies=[Depends(verify_api_key), Depends(rate_limiter)])
+def auth_status(request: Request):
+    """Return authenticated caller metadata (model, admin flag, runtime env) safely under auth + rate limiting."""
+    return {
+        "authenticated": True,
+        "is_admin": is_admin_request(request),
+        "model": settings.gemini_model,
+        "env": settings.env.strip().lower(),
+        "auth_required": bool(settings.all_api_keys),
+    }
 
 
 @app.get("/dashboard")
