@@ -64,6 +64,7 @@ def list_workflows_for_caller(key_hash: str) -> List[Dict[str, Any]]:
                 "task_id": tid,
                 "goal": wf["goal"],
                 "status": wf["status"],
+                "human_approved": bool(wf.get("human_approved", False)),
                 "created_at": wf["created_at"],
                 "total_steps": len(wf.get("steps", [])),
             }
