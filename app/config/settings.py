@@ -82,6 +82,15 @@ class Settings(BaseSettings):
         return []
 
     @property
+    def all_api_keys(self) -> List[str]:
+        """Returns deduplicated list of all accepted API keys (api_keys + admin_keys)."""
+        combined = list(self.api_keys)
+        for ak in self.admin_keys:
+            if ak not in combined:
+                combined.append(ak)
+        return combined
+
+    @property
     def fallback_models(self) -> List[str]:
         """Returns parsed list of fallback models from GEMINI_FALLBACK_MODELS."""
         raw = self.gemini_fallback_models.strip()
@@ -100,8 +109,10 @@ class Settings(BaseSettings):
 
     @property
     def effective_rate_limit(self) -> int:
-        """Returns configured requests per minute limit."""
-        return self.rate_limit_per_min or 30
+        """Returns configured requests per minute limit (0 disables rate limiting)."""
+        if self.rate_limit_per_min is None:
+            return 30
+        return max(0, int(self.rate_limit_per_min))
 
 
 settings = Settings()

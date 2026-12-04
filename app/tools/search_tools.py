@@ -1,4 +1,4 @@
-from app.tools.workspace_tools import SENSITIVE_FILES, get_workspace_dir
+from app.tools.workspace_tools import MAX_FILE_BYTES, get_workspace_dir, is_sensitive_filename
 
 
 def search_workspace_files(keyword: str):
@@ -13,7 +13,7 @@ def search_workspace_files(keyword: str):
         for path in ws.rglob("*"):
             if path.name.startswith(".") or "venv" in path.parts or "__pycache__" in path.parts:
                 continue
-            if path.name in SENSITIVE_FILES:
+            if is_sensitive_filename(path.name):
                 continue
             if path.is_symlink():
                 try:
@@ -44,9 +44,11 @@ def search_text_in_workspace(text: str):
         ws = get_workspace_dir()
         resolved_workspace = ws.resolve()
         for path in ws.rglob("*"):
-            if not path.is_file() or path.name in SENSITIVE_FILES:
+            if not path.is_file() or is_sensitive_filename(path.name):
                 continue
             if path.name.startswith(".") or "venv" in path.parts or "__pycache__" in path.parts:
+                continue
+            if path.stat().st_size > MAX_FILE_BYTES:
                 continue
             if path.is_symlink():
                 try:
@@ -81,9 +83,11 @@ def search_workspace_text(text: str):
         ws = get_workspace_dir()
         resolved_workspace = ws.resolve()
         for file in ws.rglob("*"):
-            if not file.is_file() or file.name in SENSITIVE_FILES:
+            if not file.is_file() or is_sensitive_filename(file.name):
                 continue
             if file.name.startswith(".") or "venv" in file.parts or "__pycache__" in file.parts:
+                continue
+            if file.stat().st_size > MAX_FILE_BYTES:
                 continue
             if file.is_symlink():
                 try:
@@ -117,7 +121,7 @@ def find_workspace_files(pattern: str):
         ws = get_workspace_dir()
         resolved_workspace = ws.resolve()
         for item in ws.rglob("*"):
-            if not item.is_file() or item.name in SENSITIVE_FILES:
+            if not item.is_file() or is_sensitive_filename(item.name):
                 continue
             if item.name.startswith(".") or "venv" in item.parts or "__pycache__" in item.parts:
                 continue

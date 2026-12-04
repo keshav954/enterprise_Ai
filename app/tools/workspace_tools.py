@@ -1,4 +1,7 @@
 import contextvars
+import hashlib
+import os
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -9,18 +12,40 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 WORKSPACE_DIR = PROJECT_ROOT / "workspace"
 WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
 
-# ContextVar for per-user workspace isolation
+# ContextVar for per-user workspace isolation and agent-execution gating
 current_key_hash: contextvars.ContextVar[str] = contextvars.ContextVar("current_key_hash", default="dev_default")
+in_agent_execution: contextvars.ContextVar[bool] = contextvars.ContextVar("in_agent_execution", default=False)
+
+
+def sanitize_tenant_id(key_hash: str) -> str:
+    """Return a filesystem-safe, fixed-length tenant identifier from a key_hash."""
+    raw = (key_hash or "dev_default").strip() or "dev_default"
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", raw):
+        raw = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return raw[:16]
 
 
 def set_current_key_hash(key_hash: str):
-    """Sets the caller's key hash in contextvars for per-user workspace isolation."""
-    return current_key_hash.set(key_hash or "dev_default")
+    """Sets the caller's sanitized key hash in contextvars for per-user workspace isolation."""
+    raw = (key_hash or "dev_default").strip() or "dev_default"
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", raw):
+        raw = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return current_key_hash.set(raw)
 
 
 def get_current_key_hash() -> str:
     """Gets the caller's key hash from contextvars."""
     return current_key_hash.get() or "dev_default"
+
+
+def set_agent_execution(active: bool):
+    """Mark whether execution is occurring inside an autonomous AI tool call."""
+    return in_agent_execution.set(bool(active))
+
+
+def is_agent_execution() -> bool:
+    """Return True if currently executing inside an autonomous AI tool call."""
+    return bool(in_agent_execution.get())
 
 
 def get_workspace_dir() -> Path:
@@ -29,8 +54,7 @@ def get_workspace_dir() -> Path:
     Each API key gets workspace/<first 16 chars of key_hash>/.
     Created on first use.
     """
-    raw_hash = current_key_hash.get() or "dev_default"
-    subfolder = raw_hash[:16]
+    subfolder = sanitize_tenant_id(get_current_key_hash())
     user_workspace = WORKSPACE_DIR / subfolder
     user_workspace.mkdir(parents=True, exist_ok=True)
 
@@ -53,7 +77,7 @@ def get_workspace_dir() -> Path:
     return user_workspace
 
 
-# Files that AI is NOT allowed to access
+# Files that AI is NOT allowed to access (checked case-insensitively)
 SENSITIVE_FILES = {
     ".env",
     ".env.local",
@@ -61,9 +85,42 @@ SENSITIVE_FILES = {
     ".env.development",
     "secrets.json",
 }
+SENSITIVE_FILES_LOWER = {name.lower() for name in SENSITIVE_FILES}
 
 # Maximum file size allowed for read/write operations (1 MB)
 MAX_FILE_BYTES = 1024 * 1024
+MAX_DIR_COPY_BYTES = 10 * MAX_FILE_BYTES
+
+
+def is_sensitive_filename(name: str) -> bool:
+    """Case-insensitive check against protected secret/environment filenames."""
+    return str(name).strip().lower() in SENSITIVE_FILES_LOWER
+
+
+def _validate_tree_for_transfer(root_dir: Path, resolved_workspace: Path) -> None:
+    """
+    Recursively validate a directory before copy/move so symlinks, sensitive files,
+    or oversized files cannot bypass sandbox limits.
+    """
+    total_bytes = 0
+    for walk_root, dirs, files in os.walk(root_dir, topdown=True, followlinks=False):
+        walk_path = Path(walk_root)
+        for d_name in dirs:
+            d_path = walk_path / d_name
+            if d_path.is_symlink():
+                raise PermissionError("Access Denied: Symlink escapes workspace boundary.")
+        for f_name in files:
+            f_path = walk_path / f_name
+            if f_path.is_symlink():
+                raise PermissionError("Access Denied: Symlink escapes workspace boundary.")
+            if is_sensitive_filename(f_name):
+                raise PermissionError("Access Denied: Access to sensitive system file is forbidden.")
+            size = f_path.stat().st_size
+            if size > MAX_FILE_BYTES:
+                raise ValueError(f"Error: File '{f_name}' exceeds maximum allowed size of 1 MB.")
+            total_bytes += size
+            if total_bytes > MAX_DIR_COPY_BYTES:
+                raise ValueError("Error: Directory total size exceeds maximum transfer limit (10 MB).")
 
 
 def safe_workspace_path(path_str: str) -> Path:
@@ -122,8 +179,8 @@ def safe_workspace_path(path_str: str) -> Path:
                 raise PermissionError("Access Denied: Symlink escapes workspace boundary.")
         curr = curr.parent
 
-    # Check sensitive files
-    if resolved_target.name in SENSITIVE_FILES or target_path.name in SENSITIVE_FILES:
+    # Check sensitive files case-insensitively
+    if is_sensitive_filename(resolved_target.name) or is_sensitive_filename(target_path.name):
         raise PermissionError("Access Denied: Access to sensitive system file is forbidden.")
 
     return resolved_target
@@ -221,6 +278,15 @@ def delete_workspace_file(filename: str):
     Deletes a file from the workspace.
     """
     try:
+        if is_agent_execution():
+            from app.tools.workflow_tools import has_active_human_approval
+
+            if not has_active_human_approval(get_current_key_hash()):
+                return (
+                    "Approval Required: Deleting workspace files requires explicit prior human approval "
+                    "in the Approvals workflow panel before execution."
+                )
+
         target_path = safe_workspace_path(filename)
         if not target_path.exists():
             return "File not found."
@@ -254,6 +320,15 @@ def delete_workspace_folder(foldername: str):
     Deletes an empty folder from the workspace.
     """
     try:
+        if is_agent_execution():
+            from app.tools.workflow_tools import has_active_human_approval
+
+            if not has_active_human_approval(get_current_key_hash()):
+                return (
+                    "Approval Required: Deleting workspace folders requires explicit prior human approval "
+                    "in the Approvals workflow panel before execution."
+                )
+
         target_path = safe_workspace_path(foldername)
         if not target_path.exists():
             return "Folder not found."
@@ -300,18 +375,26 @@ def move_workspace_item(source: str, destination: str):
         if not source_path.exists():
             return "Source not found."
 
+        resolved_workspace = get_workspace_dir().resolve()
+        if source_path.is_dir():
+            _validate_tree_for_transfer(source_path, resolved_workspace)
+        elif source_path.stat().st_size > MAX_FILE_BYTES:
+            return "Error: File exceeds maximum allowed size of 1 MB."
+
         destination_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(source_path), str(destination_path))
         return f"Successfully moved '{source}' to '{destination}'."
-    except (PermissionError, ValueError):
+    except PermissionError:
         return "Access Denied."
+    except ValueError as e:
+        return str(e) if str(e).startswith("Error:") else "Access Denied."
     except Exception as e:
         return f"Error: {str(e)}"
 
 
 def copy_workspace_item(source: str, destination: str):
     """
-    Copies a file or folder within workspace.
+    Copies a file or folder within workspace without following symlinks outside bounds.
     """
     try:
         source_path = safe_workspace_path(source)
@@ -320,17 +403,23 @@ def copy_workspace_item(source: str, destination: str):
         if not source_path.exists():
             return "Source not found."
 
+        resolved_workspace = get_workspace_dir().resolve()
         destination_path.parent.mkdir(parents=True, exist_ok=True)
         if source_path.is_dir():
-            shutil.copytree(source_path, destination_path, dirs_exist_ok=True)
+            _validate_tree_for_transfer(source_path, resolved_workspace)
+            shutil.copytree(source_path, destination_path, symlinks=True, dirs_exist_ok=True)
         else:
+            if source_path.is_symlink():
+                return "Access Denied."
             if source_path.stat().st_size > MAX_FILE_BYTES:
                 return "Error: File exceeds maximum allowed size of 1 MB."
             shutil.copy2(source_path, destination_path)
 
         return f"Successfully copied '{source}' to '{destination}'."
-    except (PermissionError, ValueError):
+    except PermissionError:
         return "Access Denied."
+    except ValueError as e:
+        return str(e) if str(e).startswith("Error:") else "Access Denied."
     except Exception as e:
         return f"Error: {str(e)}"
 

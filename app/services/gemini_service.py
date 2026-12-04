@@ -25,7 +25,12 @@ from app.config.settings import settings
 from app.memory import memory_service
 from app.prompts.system_prompt import SYSTEM_PROMPT
 from app.tools.company_tools import TOOLS
-from app.tools.workspace_tools import set_current_key_hash
+from app.tools.workspace_tools import (
+    get_current_key_hash,
+    in_agent_execution,
+    set_agent_execution,
+    set_current_key_hash,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -135,12 +140,15 @@ def execute_tool_call(call) -> str:
         except Exception:
             func_args = {}
 
+    token = set_agent_execution(True)
     try:
         tool_fn = TOOL_MAP[func_name]
         result = tool_fn(**func_args)
         return str(result)
     except Exception as e:
         return f"Error executing tool '{func_name}': {str(e)}"
+    finally:
+        in_agent_execution.reset(token)
 
 
 def send_message(
@@ -155,19 +163,22 @@ def send_message(
     if session_id is None:
         session_id = str(uuid.uuid4())
 
+    effective_hash = key_hash or (get_current_key_hash() if settings.env.strip().lower() == "development" else "")
+    if not effective_hash:
+        raise HTTPException(status_code=401, detail="Unauthorized: missing caller scope.")
+
     with _sessions_lock:
         # Verify session isolation: reject cross-session access
-        if session_id in session_owners and key_hash and session_owners[session_id] != key_hash:
+        if session_id in session_owners and session_owners[session_id] != effective_hash:
             raise HTTPException(status_code=404, detail="Session not found.")
 
-    if key_hash:
-        set_current_key_hash(key_hash)
+    set_current_key_hash(effective_hash)
 
     # Check database ownership for existing session
-    past_history = memory_service.get_history(session_id, key_hash=key_hash)
+    past_history = memory_service.get_history(session_id, key_hash=effective_hash)
     if past_history is None:
         # If session already exists in DB for a different key_hash, reject with 404
-        if key_hash and memory_service.session_exists(session_id):
+        if memory_service.session_exists(session_id):
             raise HTTPException(status_code=404, detail="Session not found.")
 
     client = get_gemini_client()
@@ -207,12 +218,12 @@ def send_message(
                 ),
             )
 
-        session_owners[session_id] = key_hash
+        session_owners[session_id] = effective_hash
         chat = sessions[session_id]
 
     # Track user message in memory
     try:
-        memory_service.save_message(session_id, "user", message, key_hash=key_hash)
+        memory_service.save_message(session_id, "user", message, key_hash=effective_hash)
     except PermissionError:
         raise HTTPException(status_code=404, detail="Session not found.")
 
@@ -343,7 +354,7 @@ def send_message(
     reply_text = getattr(response, "text", None) or "(No response from model)"
 
     # Track assistant response in memory
-    memory_service.save_message(session_id, "model", reply_text, key_hash=key_hash)
+    memory_service.save_message(session_id, "model", reply_text, key_hash=effective_hash)
 
     return {
         "session_id": session_id,
@@ -356,11 +367,14 @@ def list_sessions(key_hash: str = ""):
     """
     Return active and stored sessions scoped to caller's key_hash.
     """
+    if not key_hash:
+        return {"total_sessions": 0, "session_ids": []}
+
     stored_sessions = memory_service.get_stored_sessions(key_hash=key_hash)
     with _sessions_lock:
         active_sessions = [
             sid for sid in sessions
-            if not key_hash or session_owners.get(sid, "") == key_hash
+            if session_owners.get(sid, "") == key_hash
         ]
 
     # Combine unique session IDs maintaining order
@@ -375,8 +389,14 @@ def clear_session(session_id: str, key_hash: str = ""):
     """
     Delete a chat session from memory and database, respecting caller scoping.
     """
+    if not key_hash:
+        return {
+            "status": "error",
+            "message": "Session not found."
+        }
+
     with _sessions_lock:
-        if session_id in session_owners and key_hash and session_owners[session_id] != key_hash:
+        if session_id in session_owners and session_owners[session_id] != key_hash:
             return {
                 "status": "error",
                 "message": "Session not found."
@@ -406,8 +426,11 @@ def get_session_history(session_id: str, key_hash: str = ""):
     """
     Retrieves recorded message history for a session scoped to caller's key_hash.
     """
+    if not key_hash:
+        return None
+
     with _sessions_lock:
-        if session_id in session_owners and key_hash and session_owners[session_id] != key_hash:
+        if session_id in session_owners and session_owners[session_id] != key_hash:
             return None
 
     history = memory_service.get_history(session_id, key_hash=key_hash)

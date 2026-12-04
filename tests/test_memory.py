@@ -14,28 +14,34 @@ def test_memory_crud_operations():
     try:
         memory_service.set_db_path(db_file)
         session_id = "test-session-123"
+        key_hash = "unit_test_key_hash"
 
-        # Initially empty
-        assert memory_service.get_history(session_id) == []
+        # Empty key_hash must fail closed
+        assert memory_service.get_history(session_id) is None
+        assert memory_service.get_stored_sessions() == []
+        assert memory_service.clear_history(session_id) is False
+
+        # Initially empty for valid key_hash
+        assert memory_service.get_history(session_id, key_hash=key_hash) is None
 
         # Save messages
-        memory_service.save_message(session_id, "user", "Hello AI")
-        memory_service.save_message(session_id, "model", "Hello human!")
+        memory_service.save_message(session_id, "user", "Hello AI", key_hash=key_hash)
+        memory_service.save_message(session_id, "model", "Hello human!", key_hash=key_hash)
 
         # Retrieve history
-        history = memory_service.get_history(session_id)
+        history = memory_service.get_history(session_id, key_hash=key_hash)
         assert len(history) == 2
         assert history[0]["role"] == "user"
         assert history[0]["text"] == "Hello AI"
         assert history[1]["role"] == "model"
 
         # Check stored sessions
-        stored = memory_service.get_stored_sessions()
+        stored = memory_service.get_stored_sessions(key_hash=key_hash)
         assert session_id in stored
 
         # Clear history
-        assert memory_service.clear_history(session_id) is True
-        assert memory_service.get_history(session_id) == []
+        assert memory_service.clear_history(session_id, key_hash=key_hash) is True
+        assert memory_service.get_history(session_id, key_hash=key_hash) is None
     finally:
         if db_file.exists():
             try:
@@ -51,12 +57,13 @@ def test_memory_persistence():
     try:
         memory_service.set_db_path(db_file)
         session_id = "test-persist-999"
+        key_hash = "unit_test_persist_hash"
 
-        memory_service.save_message(session_id, "user", "Persistent message")
+        memory_service.save_message(session_id, "user", "Persistent message", key_hash=key_hash)
 
         # Simulate fresh re-initialization with same DB file
         memory_service.set_db_path(db_file)
-        history = memory_service.get_history(session_id)
+        history = memory_service.get_history(session_id, key_hash=key_hash)
 
         assert len(history) == 1
         assert history[0]["text"] == "Persistent message"

@@ -10,11 +10,11 @@ from pydantic import BaseModel, Field
 
 from app.security.guard import rate_limiter, verify_api_token
 from app.tools.data_tools import (
-    CHARTS_DIR,
-    REPORTS_DIR,
     analyze_csv_file,
     analyze_excel_file,
     calculate_data_summary,
+    get_charts_dir,
+    get_reports_dir,
 )
 from app.tools.workspace_tools import get_workspace_dir, set_current_key_hash
 
@@ -32,7 +32,7 @@ class CalculateRequest(BaseModel):
     operation: str = Field("sum", description="Operation: sum, mean, min, max, count")
 
 
-@router.get("/datasets")
+@router.get("/datasets", dependencies=[Depends(rate_limiter)])
 def list_datasets(request: Request = None):
     """List all CSV and Excel datasets available in workspace."""
     if request:
@@ -91,14 +91,19 @@ def calculate_metric(req: CalculateRequest, request: Request = None):
     return {"filename": req.filename, "result": result}
 
 
-@router.get("/reports")
-def list_reports():
-    """List all generated reports and charts."""
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    CHARTS_DIR.mkdir(parents=True, exist_ok=True)
+@router.get("/reports", dependencies=[Depends(rate_limiter)])
+def list_reports(request: Request = None):
+    """List all generated reports and charts scoped to the caller."""
+    if request:
+        key_hash = getattr(request.state, "key_hash", None)
+        if key_hash:
+            set_current_key_hash(key_hash)
+
+    reports_dir = get_reports_dir()
+    charts_dir = get_charts_dir()
 
     reports = []
-    for f in sorted(REPORTS_DIR.glob("*.md")):
+    for f in sorted(reports_dir.glob("*.md")):
         reports.append({
             "name": f.name,
             "type": "markdown",
@@ -107,7 +112,7 @@ def list_reports():
         })
 
     charts = []
-    for f in sorted(CHARTS_DIR.glob("*.html")):
+    for f in sorted(charts_dir.glob("*.html")):
         charts.append({
             "name": f.name,
             "type": "html_chart",
@@ -123,21 +128,45 @@ def list_reports():
     }
 
 
-@router.get("/reports/{filename}")
-def get_report(filename: str):
-    """View or download a generated Markdown report."""
-    target = (REPORTS_DIR / filename).resolve()
-    # Guard against directory traversal
-    if not str(target).startswith(str(REPORTS_DIR.resolve())) or not target.exists():
-        raise HTTPException(status_code=404, detail=f"Report '{filename}' not found.")
+def _resolve_tenant_artifact(base_dir: Path, filename: str) -> Path:
+    """Resolve a filename strictly as an existing file inside base_dir, or raise 404."""
+    clean_name = str(filename or "").strip()
+    if not clean_name or "/" in clean_name or "\\" in clean_name or ".." in clean_name:
+        raise HTTPException(status_code=404, detail=f"Artifact '{filename}' not found.")
+    resolved_base = base_dir.resolve()
+    target = (resolved_base / clean_name).resolve()
+    if not target.is_relative_to(resolved_base) or not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Artifact '{filename}' not found.")
+    return target
+
+
+@router.get("/reports/{filename}", dependencies=[Depends(rate_limiter)])
+def get_report(filename: str, request: Request = None):
+    """View or download a generated Markdown report scoped to the caller."""
+    if request:
+        key_hash = getattr(request.state, "key_hash", None)
+        if key_hash:
+            set_current_key_hash(key_hash)
+    target = _resolve_tenant_artifact(get_reports_dir(), filename)
     return FileResponse(str(target), media_type="text/markdown")
 
 
-@router.get("/charts/{filename}")
-def get_chart(filename: str):
-    """View an interactive Plotly chart."""
-    target = (CHARTS_DIR / filename).resolve()
-    # Guard against directory traversal
-    if not str(target).startswith(str(CHARTS_DIR.resolve())) or not target.exists():
-        raise HTTPException(status_code=404, detail=f"Chart '{filename}' not found.")
-    return FileResponse(str(target), media_type="text/html")
+@router.get("/charts/{filename}", dependencies=[Depends(rate_limiter)])
+def get_chart(filename: str, request: Request = None):
+    """View an interactive Plotly chart scoped to the caller with strict CSP sandbox."""
+    if request:
+        key_hash = getattr(request.state, "key_hash", None)
+        if key_hash:
+            set_current_key_hash(key_hash)
+    target = _resolve_tenant_artifact(get_charts_dir(), filename)
+    return FileResponse(
+        str(target),
+        media_type="text/html",
+        headers={
+            "Content-Security-Policy": (
+                "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+                "style-src 'unsafe-inline'; img-src data:;"
+            ),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

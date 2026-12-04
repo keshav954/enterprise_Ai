@@ -100,6 +100,7 @@ def create_task_plan(goal: str, proposed_steps: str = "") -> TaskPlanResult:
         "goal": goal.strip(),
         "created_at": datetime.now().isoformat(),
         "status": "in_progress",
+        "human_approved": False,
         "current_step": 1,
         "steps": steps_list,
         "logs": [f"[{datetime.now().strftime('%H:%M:%S')}] Workflow initialized for goal: {goal.strip()}"],
@@ -153,19 +154,33 @@ def request_task_approval(task_id: str, action_description: str) -> str:
         return f"Workflow `{task_id}` not found."
 
     wf["status"] = "awaiting_approval"
+    wf["human_approved"] = False
     wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Approval requested for action: {action_description}")
 
     return (
         f"⚠️ **Human Approval Required for Workflow `{task_id}`**\n\n"
         f"**Consequential Action:** {action_description}\n\n"
-        f"Please approve using `approve_task_step('{task_id}', approved=True)` before execution continues."
+        f"Waiting for an operator to approve or reject this workflow in the **Approvals** panel "
+        f"(or via `POST /workflows/tasks/{task_id}/approve`)."
     )
+
+
+def has_active_human_approval(key_hash: str) -> bool:
+    """Return True only if caller has an explicitly human-approved active workflow."""
+    for wf in reversed(list(_WORKFLOWS.values())):
+        if wf.get("key_hash") != key_hash:
+            continue
+        if wf.get("status") == "rejected":
+            return False
+        if wf.get("human_approved") is True and wf.get("status") in ("in_progress", "approved", "verified"):
+            return True
+    return False
 
 
 def approve_task_step(task_id: str, approved: bool = True) -> str:
     """
     Record human approval or rejection for a pending consequential workflow action.
-    Restricted to caller's own workflows.
+    Restricted to caller's own workflows and exposed only via HTTP endpoints.
     """
     wf = _WORKFLOWS.get(task_id)
     if not wf or wf.get("key_hash") != get_current_key_hash():
@@ -173,10 +188,18 @@ def approve_task_step(task_id: str, approved: bool = True) -> str:
 
     if approved:
         wf["status"] = "in_progress"
+        wf["human_approved"] = True
+        for st in wf.get("steps", []):
+            if st.get("requires_approval") and st.get("status") in ("pending", "rejected"):
+                st["status"] = "approved"
         wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Human approval GRANTED.")
         return f"✓ Approval GRANTED for workflow `{task_id}`. Proceeding with execution."
     else:
         wf["status"] = "rejected"
+        wf["human_approved"] = False
+        for st in wf.get("steps", []):
+            if st.get("requires_approval") and st.get("status") == "pending":
+                st["status"] = "rejected"
         wf["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] Human approval DENIED.")
         return f"❌ Approval REJECTED for workflow `{task_id}`. Action aborted."
 
@@ -184,11 +207,19 @@ def approve_task_step(task_id: str, approved: bool = True) -> str:
 def verify_task_result(task_id: str, verification_criteria: str) -> str:
     """
     Verify completed workflow output against expectations and produce evidence report.
+    Refuses rejected or unapproved workflows requiring human approval.
     Restricted to caller's own workflows.
     """
     wf = _WORKFLOWS.get(task_id)
     if not wf or wf.get("key_hash") != get_current_key_hash():
         return f"Workflow `{task_id}` not found."
+
+    if wf.get("status") == "rejected":
+        return f"❌ Cannot verify workflow `{task_id}`: workflow approval was REJECTED."
+    if wf.get("status") == "awaiting_approval":
+        return f"⚠️ Cannot verify workflow `{task_id}`: human approval is still pending."
+    if any(st.get("requires_approval") for st in wf.get("steps", [])) and not wf.get("human_approved"):
+        return f"⚠️ Cannot verify workflow `{task_id}`: steps requiring human approval have not been approved."
 
     # Mark all steps completed if verifying final goal
     for s in wf["steps"]:

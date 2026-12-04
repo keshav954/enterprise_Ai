@@ -16,11 +16,15 @@ from app.rag.document_loader import (
     KNOWLEDGE_BASE_DIR,
     PROJECT_ROOT,
     build_documents,
+    extract_csv_text,
+    extract_docx_text,
+    extract_pdf_pages,
 )
 from app.rag.vector_store import (
     build_vector_index,
     search_vector_store,
 )
+from app.tools.workspace_tools import is_sensitive_filename
 
 TOP_K = 5
 
@@ -67,21 +71,60 @@ def search_knowledge_base(query: str) -> str:
     return "\n".join(output)
 
 
+def _resolve_kb_document(filename: str) -> Optional[Path]:
+    """Resolve a filename strictly inside KNOWLEDGE_BASE_DIR, blocking traversal and sensitive files."""
+    clean_str = str(filename or "").strip()
+    if (
+        not clean_str
+        or clean_str.startswith("/")
+        or clean_str.startswith("\\")
+        or Path(clean_str).is_absolute()
+        or (len(clean_str) > 1 and clean_str[1] == ":")
+    ):
+        return None
+
+    normalized_str = clean_str.replace("\\", "/")
+    if ".." in normalized_str.split("/"):
+        return None
+
+    kb_root = KNOWLEDGE_BASE_DIR.resolve()
+    raw_target = KNOWLEDGE_BASE_DIR / normalized_str
+    target = raw_target.resolve()
+
+    if not target.is_relative_to(kb_root) or not target.is_file():
+        return None
+    if is_sensitive_filename(target.name) or is_sensitive_filename(raw_target.name):
+        return None
+    return target
+
+
+def _extract_document_text(path: Path) -> str:
+    """Extract readable text across PDF, DOCX, CSV, and plain text files."""
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        return "\n".join(sec["text"] for sec in extract_pdf_pages(path))
+    if ext == ".docx":
+        return extract_docx_text(path)
+    if ext == ".csv":
+        return extract_csv_text(path)
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
 def compare_documents(filename1: str, filename2: str) -> str:
     """
     Compare two documents in the knowledge base and return length, chunk count, and key content summary.
     """
-    path1 = KNOWLEDGE_BASE_DIR / filename1
-    path2 = KNOWLEDGE_BASE_DIR / filename2
+    path1 = _resolve_kb_document(filename1)
+    path2 = _resolve_kb_document(filename2)
 
-    if not path1.exists():
+    if path1 is None:
         return f"Document '{filename1}' not found in knowledge_base/."
-    if not path2.exists():
+    if path2 is None:
         return f"Document '{filename2}' not found in knowledge_base/."
 
     try:
-        text1 = path1.read_text(encoding="utf-8", errors="replace")
-        text2 = path2.read_text(encoding="utf-8", errors="replace")
+        text1 = _extract_document_text(path1)
+        text2 = _extract_document_text(path2)
     except Exception as e:
         return f"Error reading files: {e}"
 

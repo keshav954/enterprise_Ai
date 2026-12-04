@@ -3,6 +3,7 @@ AI Data Analyst Tool Suite for Enterprise AI Employee.
 Provides deterministic data calculations, profiling, and chart generation
 for CSV and Excel datasets using Pandas, NumPy, and Plotly.
 """
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -10,11 +11,37 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 
-from app.tools.workspace_tools import SENSITIVE_FILES, get_workspace_dir
+from app.tools.workspace_tools import (
+    get_current_key_hash,
+    get_workspace_dir,
+    is_sensitive_filename,
+    sanitize_tenant_id,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 REPORTS_DIR = PROJECT_ROOT / "reports"
 CHARTS_DIR = REPORTS_DIR / "charts"
+SUPPORTED_CHART_TYPES = {"bar", "line", "scatter", "pie", "box"}
+
+
+def _safe_slug(value: str, fallback: str = "item") -> str:
+    """Convert arbitrary user/model strings into a safe basename fragment."""
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(value or "").strip()).strip("_").lower()
+    return cleaned[:64] or fallback
+
+
+def get_reports_dir() -> Path:
+    """Return the caller-scoped reports directory."""
+    tenant_dir = REPORTS_DIR / sanitize_tenant_id(get_current_key_hash())
+    tenant_dir.mkdir(parents=True, exist_ok=True)
+    return tenant_dir
+
+
+def get_charts_dir() -> Path:
+    """Return the caller-scoped charts directory."""
+    tenant_dir = CHARTS_DIR / sanitize_tenant_id(get_current_key_hash())
+    tenant_dir.mkdir(parents=True, exist_ok=True)
+    return tenant_dir
 
 
 def _resolve_data_path(filename: str) -> Optional[Path]:
@@ -39,7 +66,7 @@ def _resolve_data_path(filename: str) -> Optional[Path]:
         target.is_relative_to(resolved_workspace)
         and target.exists()
         and target.is_file()
-        and target.name not in SENSITIVE_FILES
+        and not is_sensitive_filename(target.name)
     ):
         return target
 
@@ -207,11 +234,20 @@ def create_data_chart(filename: str, x_column: str, y_column: str, chart_type: s
         return f"Columns '{x_column}' or '{y_column}' not found in dataset."
 
     chart_type = chart_type.lower().strip()
+    if chart_type not in SUPPORTED_CHART_TYPES:
+        return f"Unsupported chart_type '{chart_type}'. Allowed: {', '.join(sorted(SUPPORTED_CHART_TYPES))}."
+
     chart_title = title or f"{y_column} by {x_column}"
 
-    CHARTS_DIR.mkdir(parents=True, exist_ok=True)
-    out_filename = f"chart_{Path(filename).stem}_{chart_type}_{x_column}_{y_column}.html"
-    out_path = CHARTS_DIR / out_filename
+    charts_dir = get_charts_dir()
+    resolved_charts = charts_dir.resolve()
+    safe_stem = _safe_slug(Path(filename).stem, "dataset")
+    safe_x = _safe_slug(x_column, "x")
+    safe_y = _safe_slug(y_column, "y")
+    out_filename = f"chart_{safe_stem}_{chart_type}_{safe_x}_{safe_y}.html"
+    out_path = (charts_dir / out_filename).resolve()
+    if not out_path.is_relative_to(resolved_charts):
+        return "Access Denied: Invalid chart output path."
 
     try:
         if chart_type == "bar":
@@ -222,10 +258,8 @@ def create_data_chart(filename: str, x_column: str, y_column: str, chart_type: s
             fig = px.scatter(df, x=x_column, y=y_column, title=chart_title, template="plotly_dark")
         elif chart_type == "pie":
             fig = px.pie(df, names=x_column, values=y_column, title=chart_title, template="plotly_dark")
-        elif chart_type == "box":
-            fig = px.box(df, x=x_column, y=y_column, title=chart_title, template="plotly_dark")
         else:
-            fig = px.bar(df, x=x_column, y=y_column, title=chart_title, template="plotly_dark")
+            fig = px.box(df, x=x_column, y=y_column, title=chart_title, template="plotly_dark")
 
         fig.write_html(str(out_path))
     except Exception as e:
@@ -243,10 +277,13 @@ def generate_analysis_report(filename: str, title: str, findings: str) -> str:
     """
     Generate and save a formal analysis report in reports/ with confirmed figures and evidence.
     """
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    safe_title = title.replace(" ", "_").lower()
+    reports_dir = get_reports_dir()
+    resolved_reports = reports_dir.resolve()
+    safe_title = _safe_slug(title, "analysis_report")
     report_filename = f"report_{safe_title}.md"
-    report_path = REPORTS_DIR / report_filename
+    report_path = (reports_dir / report_filename).resolve()
+    if not report_path.is_relative_to(resolved_reports):
+        return "Access Denied: Invalid report output path."
 
     report_content = [
         f"# {title}",

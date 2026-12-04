@@ -10,7 +10,9 @@ from pydantic import BaseModel, Field
 
 from app.security.guard import (
     heavy_rate_limiter,
+    is_admin_request,
     rate_limiter,
+    set_current_admin,
     verify_admin_key,
     verify_api_token,
 )
@@ -72,7 +74,7 @@ def create_plan(req: CreatePlanRequest, request: Request = None):
     }
 
 
-@router.get("/tasks")
+@router.get("/tasks", dependencies=[Depends(rate_limiter)])
 def list_tasks(request: Request = None):
     """List all tracked workflows and their current status for the caller."""
     if request:
@@ -94,7 +96,7 @@ def list_tasks(request: Request = None):
     return {"total": len(summaries), "tasks": summaries}
 
 
-@router.get("/tasks/{task_id}")
+@router.get("/tasks/{task_id}", dependencies=[Depends(rate_limiter)])
 def get_task(task_id: str, request: Request = None):
     """Get live details, steps, and audit logs of a workflow."""
     if request:
@@ -173,6 +175,7 @@ def trigger_tests(req: TestRunRequest, request: Request = None):
         key_hash = getattr(request.state, "key_hash", None)
         if key_hash:
             set_current_key_hash(key_hash)
+        set_current_admin(is_admin_request(request))
 
     result = run_project_tests(test_target=req.test_target or "tests/")
     return {"result": result}

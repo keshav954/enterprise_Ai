@@ -66,7 +66,7 @@ def validate_startup_security(current_settings=None):
     s = current_settings or settings
     env = s.env.strip().lower()
     is_prod = env == "production"
-    valid_keys = s.api_keys
+    valid_keys = s.all_api_keys
 
     # Guard 1: Open access (no keys) must only be allowed when ENV is explicitly "development"
     if not valid_keys:
@@ -84,12 +84,8 @@ def validate_startup_security(current_settings=None):
         )
         return
 
-    # Check all configured API keys (and admin keys if provided)
+    # Check all configured API keys (including separately configured admin keys)
     all_keys = list(valid_keys)
-    if s.app_admin_keys:
-        for ak in s.admin_keys:
-            if ak not in all_keys:
-                all_keys.append(ak)
 
     for key in all_keys:
         stripped_key = key.strip()
@@ -136,7 +132,7 @@ async def lifespan(app: FastAPI):
 
     # Production guard: Refuse to run GEMINI_FAKE in production
     is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").lower() in ("1", "true", "yes")
-    if settings.env.lower() == "production" and is_fake:
+    if settings.env.strip().lower() == "production" and is_fake:
         raise RuntimeError("GEMINI_FAKE test double is strictly forbidden when ENV=production.")
 
     verify_configured_model_availability()
@@ -161,7 +157,7 @@ async def lifespan(app: FastAPI):
     logger.info("Enterprise AI Employee API is shutting down.", extra={"request_id": "shutdown"})
 
 
-is_production = settings.env.lower() == "production"
+is_production = settings.env.strip().lower() == "production"
 
 app = FastAPI(
     title="Enterprise AI Employee API",
@@ -255,7 +251,7 @@ app.include_router(workflows_router, dependencies=[Depends(verify_api_key)])
 
 
 @app.get("/")
-def home(request: Request):
+async def home(request: Request):
     """
     Root endpoint: serves dashboard for browsers, requires auth for JSON API clients.
     """
@@ -264,7 +260,7 @@ def home(request: Request):
         return FileResponse(str(STATIC_DIR / "index.html"))
 
     # For API clients asking for JSON, verify auth
-    verify_api_key(request, request.headers.get("Authorization"))
+    await verify_api_key(request, request.headers.get("Authorization"))
 
     return {
         "status": "online",

@@ -125,8 +125,11 @@ except Exception as e:
 
 def save_message(session_id: str, role: str, text: str, key_hash: str = ""):
     """
-    Saves a message turn to SQLite persistent history with caller scoping.
+    Saves a message turn to SQLite persistent history with fail-closed caller scoping.
     """
+    if not key_hash or not str(key_hash).strip():
+        raise ValueError("key_hash must be non-empty.")
+
     with get_connection() as conn:
         # Check or register session ownership
         cursor = conn.execute("SELECT key_hash FROM sessions WHERE session_id = ?", (session_id,))
@@ -136,7 +139,7 @@ def save_message(session_id: str, role: str, text: str, key_hash: str = ""):
                 "INSERT INTO sessions (session_id, key_hash) VALUES (?, ?)",
                 (session_id, key_hash)
             )
-        elif key_hash and row["key_hash"] and row["key_hash"] != key_hash:
+        elif row["key_hash"] != key_hash:
             raise PermissionError("Cross-session access denied.")
 
         conn.execute(
@@ -157,17 +160,16 @@ def session_exists(session_id: str) -> bool:
 
 def get_history(session_id: str, key_hash: str = "") -> Optional[List[Dict[str, Any]]]:
     """
-    Retrieves history for a given session.
-    If key_hash is provided, returns None if the session does not exist or belongs
-    to another caller (enforcing 404 on cross-session access).
-    If key_hash is empty, returns the list of messages (empty list if none).
+    Retrieves history for a given session. Fails closed when key_hash is empty or mismatched.
     """
+    if not key_hash or not str(key_hash).strip():
+        return None
+
     with get_connection() as conn:
         cursor = conn.execute("SELECT key_hash FROM sessions WHERE session_id = ?", (session_id,))
         row = cursor.fetchone()
-        if key_hash:
-            if row is None or (row["key_hash"] and row["key_hash"] != key_hash):
-                return None
+        if row is None or row["key_hash"] != key_hash:
+            return None
 
         cursor = conn.execute(
             "SELECT role, text FROM messages WHERE session_id = ? ORDER BY id ASC",
@@ -179,35 +181,34 @@ def get_history(session_id: str, key_hash: str = "") -> Optional[List[Dict[str, 
 
 def clear_history(session_id: str, key_hash: str = "") -> bool:
     """
-    Clears history for a session. Returns False if session does not exist or
-    belongs to a different caller.
+    Clears history for a session. Fails closed when key_hash is empty or mismatched.
     """
+    if not key_hash or not str(key_hash).strip():
+        return False
+
     with get_connection() as conn:
         cursor = conn.execute("SELECT key_hash FROM sessions WHERE session_id = ?", (session_id,))
         row = cursor.fetchone()
-        if key_hash:
-            if row is None or (row["key_hash"] and row["key_hash"] != key_hash):
-                return False
+        if row is None or row["key_hash"] != key_hash:
+            return False
 
-        cur_msg = conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-        cur_sess = conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
         conn.commit()
-        return (row is not None) or (cur_msg.rowcount > 0) or (cur_sess.rowcount > 0)
+        return True
 
 
 def get_stored_sessions(key_hash: str = "") -> List[str]:
     """
-    Returns distinct session IDs stored in SQLite, scoped to the caller's key_hash.
+    Returns distinct session IDs stored in SQLite, scoped strictly to caller's non-empty key_hash.
     """
+    if not key_hash or not str(key_hash).strip():
+        return []
+
     with get_connection() as conn:
-        if key_hash:
-            cursor = conn.execute(
-                "SELECT session_id FROM sessions WHERE key_hash = ? ORDER BY created_at DESC",
-                (key_hash,)
-            )
-        else:
-            cursor = conn.execute(
-                "SELECT session_id FROM sessions ORDER BY created_at DESC"
-            )
+        cursor = conn.execute(
+            "SELECT session_id FROM sessions WHERE key_hash = ? ORDER BY created_at DESC",
+            (key_hash,)
+        )
         rows = cursor.fetchall()
         return [row["session_id"] for row in rows]
