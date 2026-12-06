@@ -56,6 +56,7 @@ class Settings(BaseSettings):
         default=5,
         validation_alias=AliasChoices("RATE_LIMIT_HEAVY_PER_MIN"),
     )
+    default_daily_requests: int = Field(default=1000, validation_alias="DEFAULT_DAILY_REQUESTS")
     max_message_chars: int = Field(default=4000, validation_alias="MAX_MESSAGE_CHARS")
     security_contact: str = Field(default="", validation_alias="SECURITY_CONTACT")
     seed_sample_data: bool = Field(default=False, validation_alias="SEED_SAMPLE_DATA")
@@ -106,12 +107,17 @@ class Settings(BaseSettings):
             return cls.model_fields[info.field_name].default
         return v
 
-    @field_validator("max_sessions", "port", "rate_limit_per_min", "rate_limit_heavy_per_min", "max_message_chars", "chat_retention_days", mode="before")
+    @field_validator("max_sessions", "port", "rate_limit_per_min", "rate_limit_heavy_per_min", "default_daily_requests", "max_message_chars", "chat_retention_days", mode="before")
     @classmethod
     def _blank_int_default(cls, v, info):
         if isinstance(v, str) and not v.strip():
             return cls.model_fields[info.field_name].default
         return v
+
+    @field_validator("default_daily_requests")
+    @classmethod
+    def _clamp_default_daily_requests(cls, v: int) -> int:
+        return max(0, int(v))
 
     @field_validator("chat_retention_days")
     @classmethod

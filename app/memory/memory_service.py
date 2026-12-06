@@ -151,6 +151,18 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
         """)
 
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS daily_usage (
+                usage_date TEXT NOT NULL,
+                key_hash TEXT NOT NULL,
+                key_id TEXT NOT NULL DEFAULT '',
+                key_name TEXT NOT NULL DEFAULT '',
+                request_count INTEGER NOT NULL DEFAULT 0,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (usage_date, key_hash)
+            );
+        """)
+
         conn.commit()
 
 
@@ -571,3 +583,183 @@ def has_active_db_keys() -> bool:
     with closing(get_connection()) as conn:
         row = conn.execute("SELECT 1 FROM api_keys WHERE revoked_at IS NULL LIMIT 1").fetchone()
     return row is not None
+
+
+def _utc_today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def consume_daily_request_quota(
+    key_hash: str,
+    daily_limit: int,
+    key_id: str = "",
+    key_name: str = "",
+    usage_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Atomically increment today's (UTC) request count for key_hash and enforce daily_limit (> 0).
+    Returns {"allowed": bool, "date": str, "used": int, "limit": int, "remaining": Optional[int]}.
+    """
+    clean_hash = str(key_hash or "").strip() or "unknown"
+    today = usage_date or _utc_today()
+    limit = max(0, int(daily_limit))
+
+    with closing(get_connection()) as conn:
+        conn.isolation_level = None
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO daily_usage (usage_date, key_hash, key_id, key_name, request_count)
+                VALUES (?, ?, ?, ?, 0)
+                """,
+                (today, clean_hash, str(key_id or ""), str(key_name or "")),
+            )
+            row = conn.execute(
+                "SELECT request_count FROM daily_usage WHERE usage_date = ? AND key_hash = ?",
+                (today, clean_hash),
+            ).fetchone()
+            current_used = int(row["request_count"]) if row is not None else 0
+
+            if limit > 0 and current_used >= limit:
+                conn.execute("COMMIT")
+                return {
+                    "allowed": False,
+                    "date": today,
+                    "used": current_used,
+                    "limit": limit,
+                    "remaining": 0,
+                }
+
+            new_used = current_used + 1
+            conn.execute(
+                """
+                UPDATE daily_usage
+                SET request_count = ?,
+                    key_id = CASE WHEN ? != '' THEN ? ELSE key_id END,
+                    key_name = CASE WHEN ? != '' THEN ? ELSE key_name END,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE usage_date = ? AND key_hash = ?
+                """,
+                (
+                    new_used,
+                    str(key_id or ""),
+                    str(key_id or ""),
+                    str(key_name or ""),
+                    str(key_name or ""),
+                    today,
+                    clean_hash,
+                ),
+            )
+            conn.execute("COMMIT")
+            return {
+                "allowed": True,
+                "date": today,
+                "used": new_used,
+                "limit": limit,
+                "remaining": (max(0, limit - new_used) if limit > 0 else None),
+            }
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+
+
+def get_daily_usage_for_key(
+    key_hash: str,
+    daily_limit: int,
+    usage_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Read today's (UTC) request count for one key_hash without incrementing it."""
+    clean_hash = str(key_hash or "").strip() or "unknown"
+    today = usage_date or _utc_today()
+    limit = max(0, int(daily_limit))
+
+    with closing(get_connection()) as conn:
+        row = conn.execute(
+            "SELECT request_count FROM daily_usage WHERE usage_date = ? AND key_hash = ?",
+            (today, clean_hash),
+        ).fetchone()
+    used = int(row["request_count"]) if row is not None else 0
+    return {
+        "date": today,
+        "used": used,
+        "daily_limit": limit,
+        "remaining": (max(0, limit - used) if limit > 0 else None),
+        "unlimited": limit == 0,
+    }
+
+
+def list_daily_usage_all(default_limit: int, usage_date: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Return today's usage across all active/seen keys for admin visibility (no raw keys ever)."""
+    today = usage_date or _utc_today()
+    base_limit = max(0, int(default_limit))
+
+    with closing(get_connection()) as conn:
+        usage_rows = conn.execute(
+            """
+            SELECT key_hash, key_id, key_name, request_count, updated_at
+            FROM daily_usage
+            WHERE usage_date = ?
+            ORDER BY request_count DESC, key_hash ASC
+            """,
+            (today,),
+        ).fetchall()
+        db_keys = conn.execute(
+            """
+            SELECT id, name, key_hash, is_admin, daily_request_limit, revoked_at
+            FROM api_keys
+            ORDER BY id ASC
+            """
+        ).fetchall()
+
+    db_by_hash = {r["key_hash"]: r for r in db_keys}
+    entries: Dict[str, Dict[str, Any]] = {}
+
+    for row in usage_rows:
+        kh = row["key_hash"]
+        db_row = db_by_hash.get(kh)
+        eff_limit = (
+            max(0, int(db_row["daily_request_limit"]))
+            if db_row is not None and db_row["daily_request_limit"] is not None
+            else base_limit
+        )
+        used = int(row["request_count"])
+        entries[kh] = {
+            "date": today,
+            "key_id": f"db:{db_row['id']}" if db_row is not None else (row["key_id"] or f"env:{kh[:8]}"),
+            "key_name": db_row["name"] if db_row is not None else (row["key_name"] or "env"),
+            "key_hash_prefix": kh[:12],
+            "used": used,
+            "daily_limit": eff_limit,
+            "remaining": (max(0, eff_limit - used) if eff_limit > 0 else None),
+            "unlimited": eff_limit == 0,
+            "active": (db_row["revoked_at"] is None) if db_row is not None else True,
+            "is_admin": bool(db_row["is_admin"]) if db_row is not None else False,
+        }
+
+    for db_row in db_keys:
+        kh = db_row["key_hash"]
+        if kh in entries:
+            continue
+        eff_limit = (
+            max(0, int(db_row["daily_request_limit"]))
+            if db_row["daily_request_limit"] is not None
+            else base_limit
+        )
+        entries[kh] = {
+            "date": today,
+            "key_id": f"db:{db_row['id']}",
+            "key_name": db_row["name"],
+            "key_hash_prefix": kh[:12],
+            "used": 0,
+            "daily_limit": eff_limit,
+            "remaining": (eff_limit if eff_limit > 0 else None),
+            "unlimited": eff_limit == 0,
+            "active": db_row["revoked_at"] is None,
+            "is_admin": bool(db_row["is_admin"]),
+        }
+
+    return list(entries.values())

@@ -21,6 +21,7 @@ from app.routes.analytics import router as analytics_router
 from app.routes.chat import router as chat_router
 from app.routes.knowledge_base import router as knowledge_base_router
 from app.routes.privacy import router as privacy_router
+from app.routes.usage import router as usage_router
 from app.routes.workflows import router as workflows_router
 from app.security.guard import is_admin_request, rate_limiter, verify_api_key
 from app.services.gemini_service import verify_configured_model_availability
@@ -303,6 +304,7 @@ app.include_router(knowledge_base_router, dependencies=[Depends(verify_api_key)]
 app.include_router(analytics_router, dependencies=[Depends(verify_api_key)])
 app.include_router(workflows_router, dependencies=[Depends(verify_api_key)])
 app.include_router(privacy_router, dependencies=[Depends(verify_api_key)])
+app.include_router(usage_router, dependencies=[Depends(verify_api_key)])
 
 
 @app.get("/")

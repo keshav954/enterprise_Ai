@@ -183,16 +183,23 @@ def test_screen_1_home_loads_and_calls_endpoints(browser_context, live_server_ur
     deadline = time.time() + 5.0
     while time.time() < deadline:
         call_str = " ".join(calls)
-        if all(p in call_str for p in ("/health", "/tools", "/knowledge-base/stats", "/workflows/tasks", "/sessions")):
+        if all(p in call_str for p in ("/health", "/usage", "/tools", "/knowledge-base/stats", "/workflows/tasks", "/sessions")):
             break
         page.wait_for_timeout(150)
 
     call_str = " ".join(calls)
     assert "/health" in call_str
+    assert "/usage" in call_str
     assert "/tools" in call_str
     assert "/knowledge-base/stats" in call_str
     assert "/workflows/tasks" in call_str
     assert "/sessions" in call_str
+    page.wait_for_function(
+        "() => { const el = document.getElementById('home-usage-requests'); return el && el.textContent && el.textContent.includes('/'); }",
+        timeout=5000,
+    )
+    usage_text = page.locator("#home-usage-requests").inner_text()
+    assert "/" in usage_text
     assert failed_http == []
     assert page_errors == []
 

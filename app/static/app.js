@@ -76,6 +76,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const homeUsageModel = document.getElementById('home-usage-model');
   const homeUsageEnv = document.getElementById('home-usage-env');
   const homeUsageTools = document.getElementById('home-usage-tools');
+  const homeUsageRequests = document.getElementById('home-usage-requests');
   const homeUsageWorkflows = document.getElementById('home-usage-workflows');
 
   // --- DOM Elements: Assistant Screen ---
@@ -1260,6 +1261,21 @@ document.addEventListener('DOMContentLoaded', () => {
     if (sessionsRes.ok && sessionsRes.data) {
       state.sessions = sessionsRes.data.session_ids || [];
       updateHomeActivityTile(state.sessions);
+    }
+
+    // 6. Fetch Today's Daily Usage (/usage) after counts are gathered
+    const usageRes = await apiFetch('/usage');
+    if (usageRes.ok && usageRes.data && homeUsageRequests) {
+      const used = Number(usageRes.data.used ?? 0);
+      const limit = Number(usageRes.data.daily_limit ?? 0);
+      if (usageRes.data.unlimited || limit <= 0) {
+        homeUsageRequests.textContent = `${used} (Unlimited)`;
+        homeUsageRequests.setAttribute('title', `${used} requests used today (UTC). No daily cap set.`);
+      } else {
+        homeUsageRequests.textContent = `${used} / ${limit}`;
+        const rem = Math.max(0, Number(usageRes.data.remaining ?? Math.max(0, limit - used)));
+        homeUsageRequests.setAttribute('title', `${rem} requests remaining today (UTC resets 00:00).`);
+      }
     }
   }
 
