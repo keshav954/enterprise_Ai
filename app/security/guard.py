@@ -8,11 +8,13 @@ import secrets
 import threading
 import time
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import Header, HTTPException, Request
 
 from app.config.settings import settings
+from app.memory import memory_service
 from app.tools.workspace_tools import set_current_key_hash
 
 logger = logging.getLogger(__name__)
@@ -40,17 +42,59 @@ def get_current_admin() -> bool:
 
 
 def is_admin_key_string(provided_key: str) -> bool:
-    """Checks whether a given key string is an authorized admin key."""
-    if not settings.all_api_keys and _normalized_env() == "development":
+    """Checks whether a given key string is an authorized admin key (env or SQLite DB)."""
+    if not settings.all_api_keys and not _has_db_keys() and _normalized_env() == "development":
         return True
     if not provided_key:
         return False
-    return any(secrets.compare_digest(provided_key, ak) for ak in settings.admin_keys)
+    if any(secrets.compare_digest(provided_key, ak) for ak in settings.admin_keys):
+        return True
+    candidate_hash = hashlib.sha256(provided_key.encode("utf-8")).hexdigest()
+    try:
+        db_rec = memory_service.get_active_api_key_by_hash(candidate_hash)
+        return bool(db_rec and db_rec.get("is_admin"))
+    except Exception:
+        return False
+
+
+def _has_db_keys() -> bool:
+    try:
+        return memory_service.has_active_db_keys()
+    except Exception:
+        return False
+
+
+def _enforce_daily_quota(
+    request: Request,
+    key_hash: str,
+    key_id: str,
+    key_name: str,
+    daily_limit: int,
+) -> None:
+    """Enforce per-key daily UTC request limit unless inspecting /usage endpoints."""
+    if request.url.path in ("/usage", "/usage/all"):
+        return
+    quota = memory_service.consume_daily_request_quota(
+        key_hash=key_hash,
+        daily_limit=daily_limit,
+        key_id=key_id,
+        key_name=key_name,
+    )
+    request.state.daily_usage = quota
+    if not quota["allowed"]:
+        now = datetime.now(timezone.utc)
+        next_midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        retry_after = max(1, int((next_midnight - now).total_seconds()))
+        raise HTTPException(
+            status_code=429,
+            detail=f"Daily request limit exceeded ({daily_limit} requests/day). Quota resets at 00:00 UTC.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 def is_admin_request(request: Request) -> bool:
     """Checks whether the request is authenticated with an admin key."""
-    if not settings.all_api_keys and _normalized_env() == "development":
+    if not settings.all_api_keys and not _has_db_keys() and _normalized_env() == "development":
         return True
     if hasattr(request.state, "is_admin"):
         return bool(request.state.is_admin)
@@ -120,13 +164,14 @@ async def verify_api_key(
     Stores the caller's sha256 key hash in request.state.key_hash for session isolation.
     """
     valid_keys = settings.all_api_keys
+    has_db_keys = _has_db_keys()
     env = _normalized_env()
     is_production = env == "production"
 
-    if is_production and not valid_keys:
-        raise RuntimeError("Production mode requires APP_API_KEY to be configured.")
+    if is_production and not valid_keys and not has_db_keys:
+        raise RuntimeError("Production mode requires APP_API_KEY or managed DB keys to be configured.")
 
-    if not valid_keys:
+    if not valid_keys and not has_db_keys:
         if env != "development":
             raise HTTPException(
                 status_code=500,
@@ -134,10 +179,15 @@ async def verify_api_key(
             )
         # Development mode without keys configured: allow open access with default dev hash
         dev_hash = "dev_default"
+        daily_limit = settings.default_daily_requests
         request.state.key_hash = dev_hash
+        request.state.key_id = "dev_default"
+        request.state.key_name = "dev_default"
+        request.state.daily_limit = daily_limit
         request.state.is_admin = True
         set_current_key_hash(dev_hash)
         set_current_admin(True)
+        _enforce_daily_quota(request, dev_hash, "dev_default", "dev_default", daily_limit)
         return dev_hash
 
     client_ip = request.client.host if request.client else "unknown"
@@ -165,9 +215,16 @@ async def verify_api_key(
         )
 
     provided_key = authorization[7:].strip()
-    matched = any(secrets.compare_digest(provided_key, vk) for vk in valid_keys)
+    matched_env = any(secrets.compare_digest(provided_key, vk) for vk in valid_keys)
+    key_hash = hashlib.sha256(provided_key.encode("utf-8")).hexdigest()
+    db_record = None
+    if not matched_env and provided_key:
+        try:
+            db_record = memory_service.get_active_api_key_by_hash(key_hash)
+        except Exception:
+            db_record = None
 
-    if not matched:
+    if not matched_env and db_record is None:
         logger.warning(
             "Security event: Failed authentication attempt with invalid API key from IP %s on %s %s",
             client_ip,
@@ -177,13 +234,22 @@ async def verify_api_key(
         )
         _record_auth_failure_and_raise("Unauthorized: Invalid API key.")
 
-    key_hash = hashlib.sha256(provided_key.encode("utf-8")).hexdigest()
-    is_admin = is_admin_key_string(provided_key)
+    is_admin = (
+        any(secrets.compare_digest(provided_key, ak) for ak in settings.admin_keys)
+        or bool(db_record and db_record.get("is_admin"))
+    )
+    db_limit = db_record.get("daily_request_limit") if db_record else None
+    daily_limit = max(0, int(db_limit)) if db_limit is not None else settings.default_daily_requests
     request.state.key_hash = key_hash
+    request.state.key_id = f"db:{db_record['id']}" if db_record else f"env:{key_hash[:8]}"
+    request.state.key_name = db_record["name"] if db_record else "env"
+    request.state.db_daily_limit = db_limit
+    request.state.daily_limit = daily_limit
     request.state.api_key = provided_key
     request.state.is_admin = is_admin
     set_current_key_hash(key_hash)
     set_current_admin(is_admin)
+    _enforce_daily_quota(request, key_hash, request.state.key_id, request.state.key_name, daily_limit)
     return key_hash
 
 

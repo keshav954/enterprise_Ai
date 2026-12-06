@@ -67,7 +67,9 @@ def search_knowledge_base(query: str) -> str:
             f"**[Citation {number}]** `{source}`{page_info}{file_type} "
             f"*(Relevance Score: {confidence}%)*"
         )
-        output.append(f"> {res['text'].strip()}")
+        from app.tools.workspace_tools import wrap_untrusted_data
+
+        output.append(wrap_untrusted_data(res["text"].strip(), label="DOCUMENT", source=source))
         output.append("")
 
     return "\n".join(output)

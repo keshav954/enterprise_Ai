@@ -84,28 +84,54 @@ def browser_context():
             pytest.skip(f"Playwright chromium browser not ready: {e}")
 
 
-def test_dashboard_static_html_and_dompurify(browser_context, tmp_path):
+def test_dashboard_static_html_and_dompurify(browser_context, live_server_url):
     """
-    Loads dashboard HTML directly in headless browser to verify DOMPurify sanitizer and UI elements.
+    Loads dashboard over HTTP with strict CSP ('self'), verifies DOMPurify sanitization,
+    self-hosted fonts/assets, and checks zero console/CSP errors at 1440px and 390px viewports.
     """
     from pathlib import Path
-    html_path = Path(__file__).resolve().parent.parent / "app" / "static" / "index.html"
-    file_url = f"file:///{html_path.resolve().as_posix()}"
+
+    html_text = (Path(__file__).resolve().parent.parent / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "fonts.googleapis.com" not in html_text
+    assert "fonts.gstatic.com" not in html_text
+    assert "cdnjs.cloudflare.com" not in html_text
+
+    vendor_dir = Path(__file__).resolve().parent.parent / "app" / "static" / "vendor"
+    assert (vendor_dir / "fonts.css").exists()
+    assert list((vendor_dir / "fonts").glob("*.woff2"))
+    assert (vendor_dir / "licenses" / "Inter-OFL.txt").exists()
+    assert (vendor_dir / "licenses" / "Sora-OFL.txt").exists()
+    assert (vendor_dir / "licenses" / "JetBrainsMono-OFL.txt").exists()
+    assert (vendor_dir / "licenses" / "DOMPurify-LICENSE.txt").exists()
 
     page = browser_context.new_page()
 
-    # Track any unexpected dialogs (e.g. alert(1) if XSS fired)
+    # Track any unexpected dialogs, console errors, page errors, CSP violations, or external hosts
     alert_triggered = []
+    console_errors = []
+    page_errors = []
+    external_urls = []
     page.on("dialog", lambda dialog: (alert_triggered.append(dialog.message), dialog.dismiss()))
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on(
+        "request",
+        lambda req: external_urls.append(req.url)
+        if not (req.url.startswith(live_server_url) or req.url.startswith("data:"))
+        else None,
+    )
 
-    page.goto(file_url)
+    for width, height in ((1440, 900), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        resp = page.goto(f"{live_server_url}/dashboard")
+        assert resp is not None
+        csp = resp.headers.get("content-security-policy", "")
+        assert "default-src 'self'" in csp and "script-src 'self'" in csp
+        page.wait_for_selector(".tile-hero", timeout=8000)
 
-    # Check title and main header
+    # Check title and API key modal
     assert "Enterprise AI Employee" in page.title()
-
-    # Check API key modal prompt exists
-    api_key_modal = page.locator("#api-key-prompt-modal")
-    assert api_key_modal.count() > 0
+    assert page.locator("#api-key-prompt-modal").count() > 0
 
     # Inject XSS payload via DOMPurify + verify fail-closed escapeHtml when DOMPurify is absent
     sanitized_output = page.evaluate("""() => {
@@ -128,6 +154,9 @@ def test_dashboard_static_html_and_dompurify(browser_context, tmp_path):
     assert "<b>Safe Bold</b>" in sanitized_output
     assert "<img" not in fail_closed_html and "&lt;" in fail_closed_html
     assert len(alert_triggered) == 0, "XSS execution detected!"
+    assert console_errors == [], f"Unexpected console errors: {console_errors}"
+    assert page_errors == [], f"Unexpected page errors: {page_errors}"
+    assert external_urls == [], f"Unexpected external requests: {external_urls}"
 
     page.close()
 
@@ -154,16 +183,24 @@ def test_screen_1_home_loads_and_calls_endpoints(browser_context, live_server_ur
     deadline = time.time() + 5.0
     while time.time() < deadline:
         call_str = " ".join(calls)
-        if all(p in call_str for p in ("/health", "/tools", "/knowledge-base/stats", "/workflows/tasks", "/sessions")):
+        if all(p in call_str for p in ("/health", "/usage", "/tools", "/knowledge-base/stats", "/workflows/tasks", "/sessions")):
             break
         page.wait_for_timeout(150)
 
     call_str = " ".join(calls)
     assert "/health" in call_str
+    assert "/usage" in call_str
     assert "/tools" in call_str
     assert "/knowledge-base/stats" in call_str
     assert "/workflows/tasks" in call_str
     assert "/sessions" in call_str
+    page.wait_for_function(
+        "() => { const el = document.getElementById('home-usage-requests'); return el && el.textContent && el.textContent.includes('/'); }",
+        timeout=5000,
+    )
+    usage_text = page.locator("#home-usage-requests").inner_text()
+    assert "/" in usage_text
+    assert page.locator("#app-footer-version").inner_text().startswith("v0.")
     assert failed_http == []
     assert page_errors == []
 
@@ -357,4 +394,67 @@ def test_dashboard_prompts_for_api_key_on_first_load(browser_context, live_serve
         page.locator("#btn-save-prompt-key").click()
     modal.wait_for(state="hidden", timeout=5000)
 
+    page.close()
+
+
+def test_dashboard_renders_friendly_429_and_503_chat_failures(browser_context, live_server_url):
+    """Dashboard renders friendly 429 quota and 503 outage messages in .result-error-banner."""
+    page = browser_context.new_page()
+    page_errors = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    # Intercept /chat with a friendly 429 quota error payload
+    page.route(
+        "**/chat",
+        lambda route: route.fulfill(
+            status=429,
+            content_type="application/json",
+            body=json.dumps(
+                {
+                    "detail": (
+                        "⚠️ **Gemini API Quota Exceeded for `gemini-3.8-flash`**\n\n"
+                        "Your Google Gemini API quota or rate limit has been reached."
+                    )
+                }
+            ),
+        ),
+    )
+
+    page.goto(f"{live_server_url}/dashboard")
+    page.wait_for_selector("#home-prompt-input", timeout=8000)
+    page.locator("#home-prompt-input").fill("Test quota failure message")
+    page.locator("#btn-home-start").click()
+
+    banner = page.locator("#assistant-result-body .result-error-banner")
+    banner.wait_for(state="visible", timeout=8000)
+    assert "Gemini API Quota Exceeded" in banner.inner_text()
+    assert page.locator("#assistant-plan-status").inner_text() == "Failed"
+
+    # Now switch route interception to 503 total model failure and submit follow-up
+    page.unroute("**/chat")
+    page.route(
+        "**/chat",
+        lambda route: route.fulfill(
+            status=503,
+            content_type="application/json",
+            body=json.dumps(
+                {
+                    "detail": (
+                        "⚠️ **Google Gemini Service Unavailable (`gemini-3.8-flash`)**\n\n"
+                        "Every configured Gemini model failed or is temporarily unavailable."
+                    )
+                }
+            ),
+        ),
+    )
+    page.locator("#assistant-followup-input").fill("Retry during total outage")
+    page.locator("#btn-assistant-send").click()
+
+    banner.wait_for(state="visible", timeout=8000)
+    page.wait_for_function(
+        "() => { const b = document.querySelector('#assistant-result-body .result-error-banner'); "
+        "return b && b.textContent.includes('Every configured Gemini model failed'); }",
+        timeout=8000,
+    )
+    assert page_errors == []
     page.close()

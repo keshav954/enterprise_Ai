@@ -48,6 +48,23 @@ def is_agent_execution() -> bool:
     return bool(in_agent_execution.get())
 
 
+def wrap_untrusted_data(content: str, label: str = "DATA", source: str = "") -> str:
+    """
+    Wrap external file, spreadsheet, or document text in clear data delimiters
+    and neutralize any forged closing markers so the model treats content strictly as DATA.
+    """
+    clean_label = re.sub(r"[^A-Z0-9_]", "_", str(label or "DATA").upper())
+    raw = "" if content is None else str(content)
+    safe_body = raw.replace("<<<END_UNTRUSTED_", "<<<ESCAPED_END_UNTRUSTED_")
+    safe_source = str(source or "").replace('"', "'").replace("\n", " ").strip()
+    source_attr = f' source="{safe_source}"' if safe_source else ""
+    return (
+        f"<<<BEGIN_UNTRUSTED_{clean_label}{source_attr}>>>\n"
+        f"{safe_body}\n"
+        f"<<<END_UNTRUSTED_{clean_label}>>>"
+    )
+
+
 def get_workspace_dir() -> Path:
     """
     Returns the sandboxed workspace directory for the current caller.
@@ -200,6 +217,71 @@ def safe_workspace_path(path_str: str) -> Path:
     return resolved_target
 
 
+def get_directory_usage(directory: Path) -> tuple[int, int]:
+    """Return (file_count, total_bytes) for regular non-symlink files inside directory."""
+    if not directory.exists():
+        return 0, 0
+    resolved_root = directory.resolve()
+    files = 0
+    total_bytes = 0
+    for item in directory.rglob("*"):
+        if item.is_symlink():
+            continue
+        try:
+            if not item.resolve().is_relative_to(resolved_root):
+                continue
+            if item.is_file():
+                files += 1
+                total_bytes += item.stat().st_size
+        except Exception:
+            continue
+    return files, total_bytes
+
+
+def check_directory_quota(
+    directory: Path,
+    additional_files: int = 0,
+    additional_bytes: int = 0,
+    label: str = "Workspace",
+) -> str | None:
+    """
+    Validate file-count and total-byte quotas against directory before writing or copying.
+    Returns a clear error string if a limit would be exceeded, otherwise None.
+    """
+    from app.config.settings import settings
+
+    max_files = max(1, int(settings.workspace_max_files))
+    max_mb = max(1, int(settings.workspace_max_total_mb))
+    max_bytes = max_mb * 1024 * 1024
+
+    current_files, current_bytes = get_directory_usage(directory)
+    projected_files = current_files + max(0, int(additional_files))
+    projected_bytes = current_bytes + max(0, int(additional_bytes))
+
+    if max(0, int(additional_files)) > 0 and projected_files > max_files:
+        return (
+            f"Quota Exceeded: {label} file limit reached ({current_files} / {max_files} files maximum per key). "
+            "Delete unused files before creating more."
+        )
+    if max(0, int(additional_bytes)) > 0 and projected_bytes > max_bytes:
+        used_mb = current_bytes / (1024 * 1024)
+        return (
+            f"Quota Exceeded: {label} storage limit reached ({used_mb:.2f} MB / {max_mb} MB maximum per key). "
+            "Delete unused files to free space."
+        )
+    return None
+
+
+def check_workspace_quota(additional_files: int = 0, additional_bytes: int = 0) -> str | None:
+    """Check file count and total MB quota for the current caller's isolated workspace."""
+    return check_directory_quota(
+        get_workspace_dir(),
+        additional_files=additional_files,
+        additional_bytes=additional_bytes,
+        label="Workspace",
+    )
+
+
 def list_workspace_files():
     """
     Lists all files and folders in the workspace.
@@ -237,7 +319,10 @@ def read_workspace_file(filename: str):
             return f"Error: File '{filename}' exceeds maximum allowed size of 1 MB."
 
         with open(target_path, "r", encoding="utf-8", errors="replace") as f:
-            return f.read()
+            text = f.read()
+        if is_agent_execution():
+            return wrap_untrusted_data(text, label="FILE", source=filename)
+        return text
     except (PermissionError, ValueError):
         return "Access Denied."
     except Exception as e:
@@ -257,6 +342,13 @@ def write_workspace_file(filename: str, content: str):
         target_path = safe_workspace_path(filename)
         if target_path.is_dir():
             return "Cannot write to a directory."
+
+        existing_bytes = target_path.stat().st_size if target_path.exists() else 0
+        delta_files = 0 if target_path.exists() else 1
+        delta_bytes = max(0, content_bytes - existing_bytes)
+        quota_err = check_workspace_quota(additional_files=delta_files, additional_bytes=delta_bytes)
+        if quota_err:
+            return quota_err
 
         agent_mode = is_agent_execution()
         reserved_task_id: str | None = None
@@ -298,6 +390,11 @@ def append_workspace_file(filename: str, content: str):
         content_bytes = len(content.encode("utf-8"))
         if current_size + content_bytes > MAX_FILE_BYTES:
             return "Error: File size after append would exceed 1 MB limit."
+
+        delta_files = 0 if target_path.exists() else 1
+        quota_err = check_workspace_quota(additional_files=delta_files, additional_bytes=content_bytes)
+        if quota_err:
+            return quota_err
 
         target_path.parent.mkdir(parents=True, exist_ok=True)
         with open(target_path, "a", encoding="utf-8") as f:
@@ -441,28 +538,56 @@ def rename_workspace_item(old_name: str, new_name: str):
 def move_workspace_item(source: str, destination: str):
     """
     Moves a file or folder to another location within workspace without overwriting existing targets.
+    In agent mode, requires prior explicit human approval.
     """
     try:
-        source_path = safe_workspace_path(source)
-        destination_path = safe_workspace_path(destination)
+        agent_mode = is_agent_execution()
+        reserved_task_id: str | None = None
+        if agent_mode:
+            from app.tools.workflow_tools import reserve_human_approval, restore_human_approval
 
-        if not source_path.exists():
-            return "Source not found."
-        if destination_path.exists():
-            return "Destination already exists."
+            reserved_task_id = reserve_human_approval(get_current_key_hash(), target_path=source)
+            if not reserved_task_id:
+                return (
+                    "Approval Required: Moving workspace items requires explicit prior human approval "
+                    "in the Approvals workflow panel before execution."
+                )
 
-        resolved_workspace = get_workspace_dir().resolve()
-        if source_path.is_dir():
-            if destination_path == source_path or destination_path.is_relative_to(source_path):
-                return "Error: Cannot move a directory into itself."
-            _validate_tree_for_transfer(source_path, resolved_workspace)
-        elif source_path.is_symlink():
-            return "Access Denied."
-        elif source_path.stat().st_size > MAX_FILE_BYTES:
-            return "Error: File exceeds maximum allowed size of 1 MB."
+        try:
+            source_path = safe_workspace_path(source)
+            destination_path = safe_workspace_path(destination)
 
-        destination_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source_path), str(destination_path))
+            if not source_path.exists():
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "Source not found."
+            if destination_path.exists():
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "Destination already exists."
+
+            resolved_workspace = get_workspace_dir().resolve()
+            if source_path.is_dir():
+                if destination_path == source_path or destination_path.is_relative_to(source_path):
+                    if reserved_task_id:
+                        restore_human_approval(reserved_task_id, get_current_key_hash())
+                    return "Error: Cannot move a directory into itself."
+                _validate_tree_for_transfer(source_path, resolved_workspace)
+            elif source_path.is_symlink():
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "Access Denied."
+            elif source_path.stat().st_size > MAX_FILE_BYTES:
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "Error: File exceeds maximum allowed size of 1 MB."
+
+            destination_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source_path), str(destination_path))
+        except Exception:
+            if reserved_task_id:
+                restore_human_approval(reserved_task_id, get_current_key_hash())
+            raise
         return f"Successfully moved '{source}' to '{destination}'."
     except PermissionError:
         return "Access Denied."
@@ -490,13 +615,21 @@ def copy_workspace_item(source: str, destination: str):
             if destination_path == source_path or destination_path.is_relative_to(source_path):
                 return "Error: Cannot copy a directory into itself."
             _validate_tree_for_transfer(source_path, resolved_workspace)
+            src_files, src_bytes = get_directory_usage(source_path)
+            quota_err = check_workspace_quota(additional_files=src_files, additional_bytes=src_bytes)
+            if quota_err:
+                return quota_err
             destination_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(source_path, destination_path, symlinks=True, dirs_exist_ok=True)
         else:
             if source_path.is_symlink():
                 return "Access Denied."
-            if source_path.stat().st_size > MAX_FILE_BYTES:
+            src_size = source_path.stat().st_size
+            if src_size > MAX_FILE_BYTES:
                 return "Error: File exceeds maximum allowed size of 1 MB."
+            quota_err = check_workspace_quota(additional_files=1, additional_bytes=src_size)
+            if quota_err:
+                return quota_err
             destination_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_path, destination_path)
 

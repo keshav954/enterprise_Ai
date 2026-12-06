@@ -8,6 +8,7 @@ Uses:
 import logging
 import sqlite3
 import threading
+from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -53,6 +54,14 @@ get_embedding_model.cache_clear = _load_sentence_transformer.cache_clear
 def _get_db_path() -> Path:
     VECTOR_STORE_DIR.mkdir(parents=True, exist_ok=True)
     return VECTOR_STORE_DIR / "vectors.sqlite3"
+
+
+def check_vector_store_health() -> bool:
+    """Verify vector SQLite store is readable without loading SentenceTransformer weights."""
+    db_path = _get_db_path()
+    with closing(sqlite3.connect(str(db_path), timeout=2.0)) as conn:
+        row = conn.execute("SELECT 1").fetchone()
+    return row is not None and int(row[0]) == 1
 
 
 def _connect() -> sqlite3.Connection:

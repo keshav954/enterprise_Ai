@@ -24,7 +24,11 @@ from app.security.guard import (
     verify_admin_key,
     verify_api_key,
 )
-from app.tools.workspace_tools import is_sensitive_filename, set_current_key_hash
+from app.tools.workspace_tools import (
+    check_directory_quota,
+    is_sensitive_filename,
+    set_current_key_hash,
+)
 
 router = APIRouter(
     prefix="/knowledge-base",
@@ -165,6 +169,16 @@ async def upload_document(
                     detail=f"Conflict: Document '{safe_filename}' already exists. Pass overwrite=true to overwrite.",
                 )
             previous_bytes = target_path.read_bytes() if target_path.exists() else None
+            delta_files = 0 if previous_bytes is not None else 1
+            delta_bytes = max(0, len(content) - (len(previous_bytes) if previous_bytes is not None else 0))
+            quota_err = check_directory_quota(
+                KNOWLEDGE_BASE_DIR,
+                additional_files=delta_files,
+                additional_bytes=delta_bytes,
+                label="Knowledge base",
+            )
+            if quota_err:
+                raise HTTPException(status_code=413, detail=quota_err)
             try:
                 target_path.write_bytes(content)
                 if not _has_extractable_content(target_path):

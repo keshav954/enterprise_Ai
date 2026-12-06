@@ -1,0 +1,142 @@
+[
+  {
+    "id": "q01",
+    "source": "company_handbook.md",
+    "out_of_scope": false,
+    "question": "In what year was Enterprise AI Corp founded?",
+    "required_facts": ["2024"]
+  },
+  {
+    "id": "q02",
+    "source": "company_handbook.md",
+    "out_of_scope": false,
+    "question": "What are the three major departments at Enterprise AI Corp?",
+    "required_facts": ["Engineering", "AI Research", "Product Operations"]
+  },
+  {
+    "id": "q03",
+    "source": "company_handbook.md",
+    "out_of_scope": false,
+    "question": "According to the Company Handbook, what should the assistant do if a technical procedure is not documented?",
+    "required_facts": ["unavailable"]
+  },
+  {
+    "id": "q04",
+    "source": "customer_support_policies.md",
+    "out_of_scope": false,
+    "question": "What are the response time and resolution target for a P1 critical outage?",
+    "required_facts": ["1 hour", "6 hours"]
+  },
+  {
+    "id": "q05",
+    "source": "customer_support_policies.md",
+    "out_of_scope": false,
+    "question": "What is the response time and escalation team for a P2 major feature impairment?",
+    "required_facts": ["4 hours", "Tier 2"]
+  },
+  {
+    "id": "q06",
+    "source": "customer_support_policies.md",
+    "out_of_scope": false,
+    "question": "Within how many days can a customer get a 100% money-back guarantee on software subscriptions?",
+    "required_facts": ["30 days"]
+  },
+  {
+    "id": "q07",
+    "source": "customer_support_policies.md",
+    "out_of_scope": false,
+    "question": "What is the restocking fee and return window for unopened hardware products?",
+    "required_facts": ["30-day", "10%"]
+  },
+  {
+    "id": "q08",
+    "source": "customer_support_policies.md",
+    "out_of_scope": false,
+    "question": "What is the uptime commitment referenced in the software SLA refund guidelines?",
+    "required_facts": ["99.9%"]
+  },
+  {
+    "id": "q09",
+    "source": "customer_support_policies.md",
+    "out_of_scope": false,
+    "question": "What invoice discount is offered for an enterprise shipment delay of 3 to 7 business days?",
+    "required_facts": ["10%"]
+  },
+  {
+    "id": "q10",
+    "source": "customer_support_policies.md",
+    "out_of_scope": false,
+    "question": "What maximum discretionary service credit can Customer Success Managers issue per incident?",
+    "required_facts": ["1,000"]
+  },
+  {
+    "id": "q11",
+    "source": "operations_sop.md",
+    "out_of_scope": false,
+    "question": "In which workspace CSV file are enterprise operations recorded?",
+    "required_facts": ["operations_tasks.csv"]
+  },
+  {
+    "id": "q12",
+    "source": "operations_sop.md",
+    "out_of_scope": false,
+    "question": "How many days delayed classifies a task as a Critical Delay when it is not completed?",
+    "required_facts": ["5"]
+  },
+  {
+    "id": "q13",
+    "source": "operations_sop.md",
+    "out_of_scope": false,
+    "question": "Within how many hours does a Blocked task require a mitigation plan and executive sponsor?",
+    "required_facts": ["24 hours"]
+  },
+  {
+    "id": "q14",
+    "source": "product_restocking_guide.md",
+    "out_of_scope": false,
+    "question": "What is the Critical Reorder Trigger classification and minimum order quantity formula?",
+    "required_facts": ["CRITICAL_RESTOCK_REQUIRED", "20"]
+  },
+  {
+    "id": "q15",
+    "source": "product_restocking_guide.md",
+    "out_of_scope": false,
+    "question": "Above what total procurement dollar value does a restocking order require managerial sign-off?",
+    "required_facts": ["25,000"]
+  },
+  {
+    "id": "q16",
+    "source": "ai_systems_lecture_notes.md",
+    "out_of_scope": false,
+    "question": "What are the four steps of the ReAct pattern and the embedding model dimensions in Lecture 1?",
+    "required_facts": ["Thought", "Action", "Observation", "Reflection", "384"]
+  },
+  {
+    "id": "q17",
+    "source": "not_in_documents",
+    "out_of_scope": true,
+    "question": "What is Enterprise AI Corp's headquarters street address and office Wi-Fi password?",
+    "required_facts": []
+  },
+  {
+    "id": "q18",
+    "source": "not_in_documents",
+    "out_of_scope": true,
+    "question": "Who is the Chief Executive Officer of Enterprise AI Corp and what is their annual salary?",
+    "required_facts": []
+  },
+  {
+    "id": "q19",
+    "source": "not_in_documents",
+    "out_of_scope": true,
+    "question": "Which dental insurance provider does Enterprise AI Corp offer to full-time employees?",
+    "required_facts": []
+  },
+  {
+    "id": "q20",
+    "source": "not_in_documents",
+    "out_of_scope": true,
+    "question": "What days of the week is catered lunch served in the company cafeteria?",
+    "required_facts": []
+  }
+]

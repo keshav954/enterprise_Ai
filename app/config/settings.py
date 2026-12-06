@@ -1,4 +1,6 @@
 import logging
+import tomllib
+from pathlib import Path
 from typing import List
 
 from pydantic import AliasChoices, Field, field_validator
@@ -6,6 +8,24 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 _warned_legacy_tokens: set[str] = set()
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def get_app_version() -> str:
+    """Read the canonical application version from pyproject.toml."""
+    pyproject_path = PROJECT_ROOT / "pyproject.toml"
+    try:
+        with pyproject_path.open("rb") as f:
+            data = tomllib.load(f)
+        version = str(data.get("project", {}).get("version", "")).strip()
+        if version:
+            return version
+    except Exception:
+        pass
+    return "0.5.0"
+
+
+APP_VERSION = get_app_version()
 
 # Single source of truth for default LLM model and fallback chain
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
@@ -56,6 +76,9 @@ class Settings(BaseSettings):
         default=5,
         validation_alias=AliasChoices("RATE_LIMIT_HEAVY_PER_MIN"),
     )
+    default_daily_requests: int = Field(default=1000, validation_alias="DEFAULT_DAILY_REQUESTS")
+    workspace_max_files: int = Field(default=200, validation_alias="WORKSPACE_MAX_FILES")
+    workspace_max_total_mb: int = Field(default=100, validation_alias="WORKSPACE_MAX_TOTAL_MB")
     max_message_chars: int = Field(default=4000, validation_alias="MAX_MESSAGE_CHARS")
     security_contact: str = Field(default="", validation_alias="SECURITY_CONTACT")
     seed_sample_data: bool = Field(default=False, validation_alias="SEED_SAMPLE_DATA")
@@ -106,12 +129,22 @@ class Settings(BaseSettings):
             return cls.model_fields[info.field_name].default
         return v
 
-    @field_validator("max_sessions", "port", "rate_limit_per_min", "rate_limit_heavy_per_min", "max_message_chars", "chat_retention_days", mode="before")
+    @field_validator("max_sessions", "port", "rate_limit_per_min", "rate_limit_heavy_per_min", "default_daily_requests", "workspace_max_files", "workspace_max_total_mb", "max_message_chars", "chat_retention_days", mode="before")
     @classmethod
     def _blank_int_default(cls, v, info):
         if isinstance(v, str) and not v.strip():
             return cls.model_fields[info.field_name].default
         return v
+
+    @field_validator("workspace_max_files", "workspace_max_total_mb")
+    @classmethod
+    def _clamp_workspace_quotas(cls, v: int) -> int:
+        return max(1, int(v))
+
+    @field_validator("default_daily_requests")
+    @classmethod
+    def _clamp_default_daily_requests(cls, v: int) -> int:
+        return max(0, int(v))
 
     @field_validator("chat_retention_days")
     @classmethod
@@ -132,10 +165,10 @@ class Settings(BaseSettings):
 
     @property
     def api_keys(self) -> List[str]:
-        """Returns parsed list of valid API keys from APP_API_KEY or legacy API_AUTH_TOKEN."""
+        """Returns parsed list of valid API keys from APP_API_KEY or deprecated API_AUTH_TOKEN."""
         app_key = (self.app_api_key or "").strip()
         legacy_key = (self.api_auth_token or "").strip()
-        if legacy_key and not app_key and legacy_key not in _warned_legacy_tokens:
+        if legacy_key and legacy_key not in _warned_legacy_tokens:
             _warned_legacy_tokens.add(legacy_key)
             logger.warning(
                 "DEPRECATION WARNING: 'API_AUTH_TOKEN' is deprecated and will be removed in a future release. "

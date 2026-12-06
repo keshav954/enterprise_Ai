@@ -76,7 +76,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const homeUsageModel = document.getElementById('home-usage-model');
   const homeUsageEnv = document.getElementById('home-usage-env');
   const homeUsageTools = document.getElementById('home-usage-tools');
+  const homeUsageRequests = document.getElementById('home-usage-requests');
   const homeUsageWorkflows = document.getElementById('home-usage-workflows');
+  const appFooterVersion = document.getElementById('app-footer-version');
 
   // --- DOM Elements: Assistant Screen ---
   const assistantSessionId = document.getElementById('assistant-session-id');
@@ -185,9 +187,17 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (response.status === 429) {
-        const retryAfter = response.headers.get('Retry-After') || '30';
-        showToast(`Rate limit reached (429). Retry-After: ${retryAfter} seconds.`, 'toast-attention');
-        return { ok: false, status: 429, retryAfter, data: null };
+        const retryAfter = response.headers.get('Retry-After') || '';
+        let errDetail = '';
+        try {
+          const errJson = await response.json();
+          if (errJson && errJson.detail) errDetail = errJson.detail;
+        } catch (_) {}
+        const toastMsg = errDetail
+          ? String(errDetail).replace(/[*`#]/g, '').split('\n')[0]
+          : `Rate limit reached (429). Retry-After: ${retryAfter || '30'} seconds.`;
+        showToast(toastMsg, 'toast-attention');
+        return { ok: false, status: 429, retryAfter: retryAfter || '30', detail: errDetail, data: null };
       }
 
       if (!response.ok) {
@@ -877,26 +887,34 @@ document.addEventListener('DOMContentLoaded', () => {
       let errMessage = 'Failed to execute task.';
       if (res.status === 401) errMessage = 'Authentication failed. Please configure your API key.';
       else if (res.status === 403) errMessage = 'Access denied (403). Admin privileges may be required.';
-      else if (res.status === 429) errMessage = `Rate limit exceeded (429). Retry after ${res.retryAfter || 30} seconds.`;
-      else if (res.detail) errMessage = `Error: ${res.detail}`;
+      else if (res.status === 429) {
+        errMessage = res.detail || `Rate limit or quota exceeded (429). Retry after ${res.retryAfter || 30} seconds.`;
+      } else if (res.status === 503) {
+        errMessage = res.detail || 'AI service is temporarily unavailable (503). Please try again shortly.';
+      } else if (res.detail) {
+        errMessage = `Error: ${res.detail}`;
+      }
 
+      const shortSummary = String(errMessage).replace(/[*`#]/g, '').split('\n')[0];
       if (assistantPlanSteps) {
         assistantPlanSteps.innerHTML = `
           <div class="plan-step-item">
             <div class="step-info">
               <span class="step-state-dot failed"></span>
-              <span class="step-text">${escapeHtml(errMessage)}</span>
+              <span class="step-text">${escapeHtml(shortSummary)}</span>
             </div>
-            <span class="step-tool-tag">error</span>
+            <span class="step-tool-tag">${escapeHtml(String(res.status || 'error'))}</span>
           </div>
         `;
       }
 
       if (assistantResultBody) {
+        const formattedDetail = typeof sanitizeAndRenderMarkdown === 'function'
+          ? sanitizeAndRenderMarkdown(errMessage)
+          : `<p>${escapeHtml(errMessage)}</p>`;
         assistantResultBody.innerHTML = `
           <div class="result-error-banner" role="alert">
-            <p><strong>Task Execution Error</strong></p>
-            <p>${escapeHtml(errMessage)}</p>
+            ${formattedDetail}
           </div>
         `;
       }
@@ -1110,13 +1128,15 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="source-header">
           <span class="source-filename">[${src.number}] ${escapeHtml(src.filename)}${src.page ? ` (p.${src.page})` : ''}</span>
           <div class="strength-bar-wrap" title="Confidence: ${src.strength}%">
-            <div class="strength-bar-fill" style="width: ${src.strength}%"></div>
+            <div class="strength-bar-fill"></div>
           </div>
         </div>
         <div class="source-snippet">
           Matched: <span class="source-highlight">${escapeHtml(src.matchedPhrase)}</span>
         </div>
       `;
+      const fillEl = item.querySelector('.strength-bar-fill');
+      if (fillEl) fillEl.style.width = `${src.strength}%`;
       railSourcesList.appendChild(item);
     });
   }
@@ -1168,6 +1188,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     setOnlineStatus(true);
+    if (appFooterVersion && healthRes.data.version) {
+      appFooterVersion.textContent = `v${healthRes.data.version}`;
+    }
     state.authRequired = Boolean(healthRes.data.auth_required);
     const isFake = Boolean(healthRes.data.gemini_fake);
 
@@ -1258,6 +1281,21 @@ document.addEventListener('DOMContentLoaded', () => {
     if (sessionsRes.ok && sessionsRes.data) {
       state.sessions = sessionsRes.data.session_ids || [];
       updateHomeActivityTile(state.sessions);
+    }
+
+    // 6. Fetch Today's Daily Usage (/usage) after counts are gathered
+    const usageRes = await apiFetch('/usage');
+    if (usageRes.ok && usageRes.data && homeUsageRequests) {
+      const used = Number(usageRes.data.used ?? 0);
+      const limit = Number(usageRes.data.daily_limit ?? 0);
+      if (usageRes.data.unlimited || limit <= 0) {
+        homeUsageRequests.textContent = `${used} (Unlimited)`;
+        homeUsageRequests.setAttribute('title', `${used} requests used today (UTC). No daily cap set.`);
+      } else {
+        homeUsageRequests.textContent = `${used} / ${limit}`;
+        const rem = Math.max(0, Number(usageRes.data.remaining ?? Math.max(0, limit - used)));
+        homeUsageRequests.setAttribute('title', `${rem} requests remaining today (UTC resets 00:00).`);
+      }
     }
   }
 
