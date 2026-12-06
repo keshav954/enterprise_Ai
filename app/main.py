@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -13,11 +14,13 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config.settings import is_configured_gemini_key, settings
+from app.memory.memory_service import purge_expired_messages
 from app.rag.rag_service import seed_sample_data
 from app.rag.vector_store import startup_vector_index_check
 from app.routes.analytics import router as analytics_router
 from app.routes.chat import router as chat_router
 from app.routes.knowledge_base import router as knowledge_base_router
+from app.routes.privacy import router as privacy_router
 from app.routes.workflows import router as workflows_router
 from app.security.guard import is_admin_request, rate_limiter, verify_api_key
 from app.services.gemini_service import verify_configured_model_availability
@@ -149,14 +152,48 @@ async def lifespan(app: FastAPI):
 
     startup_vector_index_check()
 
+    try:
+        purge_res = purge_expired_messages()
+        if purge_res["messages_deleted"] or purge_res["sessions_deleted"]:
+            logger.info(
+                "Retention purge at startup removed %d message(s) and %d empty session(s).",
+                purge_res["messages_deleted"],
+                purge_res["sessions_deleted"],
+                extra={"request_id": "startup"},
+            )
+    except Exception as exc:
+        logger.warning("Startup chat retention purge skipped: %s", exc, extra={"request_id": "startup"})
+
+    purge_stop_event = threading.Event()
+
+    def _daily_retention_loop() -> None:
+        while not purge_stop_event.wait(86400.0):
+            try:
+                res = purge_expired_messages()
+                if res["messages_deleted"] or res["sessions_deleted"]:
+                    logger.info(
+                        "Daily retention purge removed %d message(s) and %d empty session(s).",
+                        res["messages_deleted"],
+                        res["sessions_deleted"],
+                        extra={"request_id": "retention"},
+                    )
+            except Exception as exc:
+                logger.warning("Daily chat retention purge error: %s", exc, extra={"request_id": "retention"})
+
+    purge_thread = threading.Thread(target=_daily_retention_loop, name="chat-retention-purge", daemon=True)
+    purge_thread.start()
+
     logger.info(
         "Enterprise AI Employee API starting – %d tools registered. (env=%s)",
         len(TOOLS),
         settings.env,
         extra={"request_id": "startup"},
     )
-    yield
-    logger.info("Enterprise AI Employee API is shutting down.", extra={"request_id": "shutdown"})
+    try:
+        yield
+    finally:
+        purge_stop_event.set()
+        logger.info("Enterprise AI Employee API is shutting down.", extra={"request_id": "shutdown"})
 
 
 is_production = settings.env.strip().lower() == "production"
@@ -253,6 +290,7 @@ app.include_router(chat_router, dependencies=[Depends(verify_api_key)])
 app.include_router(knowledge_base_router, dependencies=[Depends(verify_api_key)])
 app.include_router(analytics_router, dependencies=[Depends(verify_api_key)])
 app.include_router(workflows_router, dependencies=[Depends(verify_api_key)])
+app.include_router(privacy_router, dependencies=[Depends(verify_api_key)])
 
 
 @app.get("/")

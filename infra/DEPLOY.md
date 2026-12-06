@@ -126,40 +126,91 @@ Expected response (unauthenticated callers do not see `model`):
 
 ---
 
-## 5. Nginx Reverse Proxy & SSL Setup
+## 5. Nginx Reverse Proxy & Turn on HTTPS
 
-Install and configure Nginx:
+### Step A: Start with HTTP-Only (Local or Pre-SSL Testing)
+Install Nginx and activate the site configuration:
 ```bash
 sudo cp infra/nginx.conf /etc/nginx/sites-available/enterprise-ai
-sudo ln -s /etc/nginx/sites-available/enterprise-ai /etc/nginx/sites-enabled/
+sudo ln -sf /etc/nginx/sites-available/enterprise-ai /etc/nginx/sites-enabled/enterprise-ai
 sudo rm -f /etc/nginx/sites-enabled/default
 sudo nginx -t
 sudo systemctl restart nginx
 ```
+By default, `set $redirect_to_https 0;` is active so HTTP on port `80` works immediately without SSL certificates.
 
-Obtain a free Let's Encrypt SSL certificate:
-```bash
-sudo certbot --nginx -d your-domain.com -d www.your-domain.com
-```
-
-Test automatic SSL renewal:
-```bash
-sudo certbot renew --dry-run
-```
+### Step B: Turn on HTTPS (Step-by-Step for Production)
+1. **Point your domain's DNS `A` record** (both `your-domain.com` and `www.your-domain.com`) to your server's public IPv4 address. Wait until `dig +short your-domain.com` returns your server IP.
+2. **Allow ports 80 and 443** in your firewall (`sudo ufw allow 80/tcp; sudo ufw allow 443/tcp`) and cloud Security Group.
+3. **Create a free Let's Encrypt certificate with Certbot:**
+   ```bash
+   sudo mkdir -p /var/www/certbot
+   sudo apt install -y certbot python3-certbot-nginx
+   sudo certbot certonly --webroot -w /var/www/certbot -d your-domain.com -d www.your-domain.com
+   ```
+   *(Or run `sudo certbot --nginx -d your-domain.com -d www.your-domain.com` to let Certbot edit the Nginx config automatically.)*
+4. **Flip the HTTPS switch in `/etc/nginx/sites-available/enterprise-ai`:**
+   - Change `set $redirect_to_https 0;` to `set $redirect_to_https 1;`.
+   - Replace `your-domain.com` with your real domain name.
+   - Remove the `# HTTPS_BLOCK: ` prefix from every line of the HTTPS server block at the bottom of `infra/nginx.conf`.
+5. **Update `ALLOWED_ORIGINS` in `.env`** to `https://your-domain.com,https://www.your-domain.com` and restart the app container (`docker compose up -d`).
+6. **Validate and reload Nginx:**
+   ```bash
+   sudo nginx -t
+   sudo systemctl reload nginx
+   ```
+7. **Verify automatic certificate renewal:**
+   ```bash
+   sudo certbot renew --dry-run
+   ```
+   Certbot installs a systemd timer (`systemctl status certbot.timer`) that renews certificates automatically before expiry.
 
 ---
 
-## 6. Automated Persistent Backups
+## 6. Backups and restore
 
-Run the built-in backup utility (`scripts/backup_db.py`) inside the container (matching `UID 10001` ownership) or schedule it nightly via cron:
-```bash
-docker compose exec -T app python scripts/backup_db.py
-```
+### Creating Backups
+Run the built-in hot backup utility (`scripts/backup_db.py`) to snapshot both the SQLite database (`memory.db`) and vector store (`data/vectors/`) into `data/backups/` (keeping the 7 most recent backups by default):
 
-Add cron job to run backup nightly at 2:00 AM:
+- **Docker Compose method (Recommended in production so `UID 10001` file permissions match):**
+  ```bash
+  docker compose exec -T app python scripts/backup_db.py --keep 7
+  ```
+- **Local Python / host method (when running without Docker):**
+  ```bash
+  python3 scripts/backup_db.py --keep 7
+  ```
+
+### Recommended Daily Schedule (2:00 AM UTC)
+Add a daily cron job on the Linux host so backups run automatically every night:
 ```bash
-(crontab -l 2>/dev/null; echo "0 2 * * * cd /opt/enterprise-ai && docker compose exec -T app python scripts/backup_db.py >> /var/log/backup.log 2>&1") | crontab -
+(crontab -l 2>/dev/null; echo "0 2 * * * cd /opt/enterprise-ai && docker compose exec -T app python scripts/backup_db.py --keep 7 >> /var/log/enterprise-ai-backup.log 2>&1") | crontab -
 ```
+*(Or if running directly on the host without Docker, replace `docker compose exec -T app python` with `/opt/enterprise-ai/.venv/bin/python`.)*
+
+### Restoring from Backup (with `--dry-run` First)
+1. **Verify the latest backup without modifying live files (`--dry-run`):**
+   - Docker:
+     ```bash
+     docker compose exec -T app python scripts/restore_db.py --backup-dir data/backups --dry-run
+     ```
+   - Host Python:
+     ```bash
+     python3 scripts/restore_db.py --backup-dir data/backups --dry-run
+     ```
+2. **Stop the server cleanly, restore, and start again:**
+   - Docker Compose:
+     ```bash
+     docker compose stop app
+     docker compose run --rm --no-deps --entrypoint python app scripts/restore_db.py --backup-dir data/backups
+     docker compose start app
+     ```
+   - Host Python:
+     ```bash
+     # Stop the running uvicorn/run.py server first, then run:
+     python3 scripts/restore_db.py --backup-dir data/backups
+     ```
+   To restore a specific snapshot timestamp instead of the newest one, pass `--db-backup data/backups/memory_<timestamp>.db` and `--vectors-backup data/backups/vectors_<timestamp>.zip`.
 
 ---
 
@@ -180,11 +231,5 @@ git log --oneline -n 5
 git checkout <previous-commit-hash>
 docker compose up -d --build
 ```
-To restore database from backup created by `scripts/backup_db.py`:
-```bash
-docker compose stop
-cp /opt/enterprise-ai/data/backups/memory_<timestamp>.db /opt/enterprise-ai/data/memory.db
-sudo chown 10001:10001 /opt/enterprise-ai/data/memory.db
-docker compose start
-```
+Or follow the **Backups and restore** section above to roll back database and vector files.
 

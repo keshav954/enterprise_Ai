@@ -4,6 +4,7 @@ import os
 import shutil
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -283,3 +284,159 @@ def delete_all_workflows() -> None:
     with closing(get_connection()) as conn:
         conn.execute("DELETE FROM workflows")
         conn.commit()
+
+
+def purge_expired_messages(retention_days: Optional[int] = None) -> Dict[str, int]:
+    """
+    Purge chat messages older than retention_days (and orphaned empty sessions).
+    If retention_days <= 0, keeps all data forever and deletes nothing.
+    """
+    days = settings.chat_retention_days if retention_days is None else int(retention_days)
+    if days <= 0:
+        return {"messages_deleted": 0, "sessions_deleted": 0}
+
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    with closing(get_connection()) as conn:
+        cur_msg = conn.execute("DELETE FROM messages WHERE created_at < ?", (cutoff,))
+        messages_deleted = max(0, cur_msg.rowcount)
+        cur_sess = conn.execute(
+            """
+            DELETE FROM sessions
+            WHERE created_at < ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM messages m WHERE m.session_id = sessions.session_id
+              )
+            """,
+            (cutoff,),
+        )
+        sessions_deleted = max(0, cur_sess.rowcount)
+        conn.commit()
+
+    return {"messages_deleted": messages_deleted, "sessions_deleted": sessions_deleted}
+
+
+def export_chats_for_key(key_hash: str) -> Dict[str, Any]:
+    """Export all sessions and chat messages belonging strictly to key_hash."""
+    clean_hash = str(key_hash or "").strip()
+    if not clean_hash:
+        raise ValueError("key_hash must be non-empty.")
+
+    with closing(get_connection()) as conn:
+        sess_rows = conn.execute(
+            "SELECT session_id, created_at FROM sessions WHERE key_hash = ? ORDER BY created_at ASC, rowid ASC",
+            (clean_hash,),
+        ).fetchall()
+
+        exported_sessions: List[Dict[str, Any]] = []
+        total_messages = 0
+        for s_row in sess_rows:
+            sid = s_row["session_id"]
+            msg_rows = conn.execute(
+                "SELECT role, text, created_at FROM messages WHERE session_id = ? AND key_hash = ? ORDER BY id ASC",
+                (sid, clean_hash),
+            ).fetchall()
+            msgs = [
+                {
+                    "role": m["role"],
+                    "text": m["text"],
+                    "created_at": m["created_at"],
+                }
+                for m in msg_rows
+            ]
+            total_messages += len(msgs)
+            exported_sessions.append(
+                {
+                    "session_id": sid,
+                    "created_at": s_row["created_at"],
+                    "messages": msgs,
+                }
+            )
+
+    return {
+        "key_hash_prefix": clean_hash[:16],
+        "total_sessions": len(exported_sessions),
+        "total_messages": total_messages,
+        "sessions": exported_sessions,
+    }
+
+
+def delete_all_data_for_key(key_hash: str) -> Dict[str, Any]:
+    """
+    Delete all data belonging strictly to key_hash across SQLite (sessions, messages, workflows)
+    and tenant-scoped filesystem directories (workspace, reports, charts).
+    Never deletes another key_hash's data.
+    """
+    clean_hash = str(key_hash or "").strip()
+    if not clean_hash:
+        raise ValueError("key_hash must be non-empty.")
+
+    with closing(get_connection()) as conn:
+        sess_rows = conn.execute(
+            "SELECT session_id FROM sessions WHERE key_hash = ?",
+            (clean_hash,),
+        ).fetchall()
+        session_ids = [r["session_id"] for r in sess_rows]
+
+        cur_msg = conn.execute("DELETE FROM messages WHERE key_hash = ?", (clean_hash,))
+        cur_sess = conn.execute("DELETE FROM sessions WHERE key_hash = ?", (clean_hash,))
+        cur_wf = conn.execute("DELETE FROM workflows WHERE key_hash = ?", (clean_hash,))
+        conn.commit()
+        messages_deleted = max(0, cur_msg.rowcount)
+        sessions_deleted = max(0, cur_sess.rowcount)
+        workflows_deleted = max(0, cur_wf.rowcount)
+
+    # Evict in-memory caches scoped to this caller
+    try:
+        from app.services import gemini_service
+
+        with gemini_service._sessions_lock:
+            for sid in list(gemini_service.sessions.keys()):
+                if sid in session_ids or gemini_service.session_owners.get(sid) == clean_hash:
+                    gemini_service.sessions.pop(sid, None)
+                    gemini_service.session_owners.pop(sid, None)
+    except Exception:
+        pass
+
+    try:
+        from app.tools import workflow_tools
+
+        with workflow_tools._workflows_lock:
+            for tid in [k for k, v in workflow_tools._WORKFLOWS.items() if v.get("key_hash") == clean_hash]:
+                workflow_tools._WORKFLOWS.pop(tid, None)
+    except Exception:
+        pass
+
+    # Delete isolated tenant directories safely
+    from app.tools import data_tools, workspace_tools
+
+    tenant_id = workspace_tools.sanitize_tenant_id(clean_hash)
+    ws_root = workspace_tools.WORKSPACE_DIR.resolve()
+    tenant_ws = (workspace_tools.WORKSPACE_DIR / tenant_id).resolve()
+    workspace_deleted = False
+    if tenant_ws != ws_root and tenant_ws.is_relative_to(ws_root) and tenant_ws.exists():
+        shutil.rmtree(tenant_ws, ignore_errors=False)
+        workspace_deleted = True
+
+    rep_root = data_tools.REPORTS_DIR.resolve()
+    tenant_rep = (data_tools.REPORTS_DIR / tenant_id).resolve()
+    reports_deleted = False
+    if tenant_rep != rep_root and tenant_rep.is_relative_to(rep_root) and tenant_rep.exists():
+        shutil.rmtree(tenant_rep, ignore_errors=False)
+        reports_deleted = True
+
+    charts_root = data_tools.CHARTS_DIR.resolve()
+    tenant_charts = (data_tools.CHARTS_DIR / tenant_id).resolve()
+    charts_deleted = False
+    if tenant_charts != charts_root and tenant_charts.is_relative_to(charts_root) and tenant_charts.exists():
+        shutil.rmtree(tenant_charts, ignore_errors=False)
+        charts_deleted = True
+
+    return {
+        "key_hash_prefix": clean_hash[:16],
+        "messages_deleted": messages_deleted,
+        "sessions_deleted": sessions_deleted,
+        "workflows_deleted": workflows_deleted,
+        "workspace_deleted": workspace_deleted,
+        "reports_deleted": reports_deleted,
+        "charts_deleted": charts_deleted,
+    }
