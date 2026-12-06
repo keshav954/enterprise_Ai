@@ -14,32 +14,25 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config.settings import is_configured_gemini_key, settings
-from app.memory.memory_service import has_active_db_keys, purge_expired_messages
+from app.memory.memory_service import check_db_health, has_active_db_keys, purge_expired_messages
+from app.monitoring import JsonLogFormatter, RequestIdFilter, record_request_metric, render_prometheus_metrics
 from app.rag.rag_service import seed_sample_data
-from app.rag.vector_store import startup_vector_index_check
+from app.rag.vector_store import check_vector_store_health, startup_vector_index_check
 from app.routes.analytics import router as analytics_router
 from app.routes.chat import router as chat_router
 from app.routes.knowledge_base import router as knowledge_base_router
 from app.routes.privacy import router as privacy_router
 from app.routes.usage import router as usage_router
 from app.routes.workflows import router as workflows_router
-from app.security.guard import is_admin_request, rate_limiter, verify_api_key
+from app.security.guard import is_admin_request, rate_limiter, verify_admin_key, verify_api_key
+from app.services import gemini_service
 from app.services.gemini_service import verify_configured_model_availability
 from app.tools.company_tools import TOOLS
 
-
-class RequestIdFilter(logging.Filter):
-    """Ensures every log record contains a request_id attribute to prevent format KeyError."""
-    def filter(self, record: logging.LogRecord) -> bool:
-        if not hasattr(record, "request_id"):
-            record.request_id = "-"
-        return True
-
-
-# Configure structured logging
+# Configure single-line JSON structured logging
 root_logger = logging.getLogger()
 root_logger.setLevel(logging.INFO)
-log_formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s (request_id=%(request_id)s): %(message)s")
+log_formatter = JsonLogFormatter()
 log_filter = RequestIdFilter()
 
 if not root_logger.handlers:
@@ -221,12 +214,20 @@ async def request_id_and_logging_middleware(request: Request, call_next):
         response = await call_next(request)
     except Exception:
         duration_ms = round((time.time() - start_time) * 1000.0, 2)
+        key_id = str(getattr(request.state, "key_id", "-") or "-")
+        matched_route = request.scope.get("route")
+        route_label = getattr(matched_route, "path", None) or request.url.path
+        record_request_metric(request.method, route_label, 500, duration_ms)
         logger.exception(
-            "Unhandled server exception during request [method=%s path=%s duration_ms=%s]",
-            request.method,
-            request.url.path,
-            duration_ms,
-            extra={"request_id": req_id},
+            "Unhandled server exception",
+            extra={
+                "request_id": req_id,
+                "key_id": key_id,
+                "method": request.method,
+                "route": route_label,
+                "status": 500,
+                "duration_ms": duration_ms,
+            },
         )
         return JSONResponse(
             status_code=500,
@@ -263,14 +264,26 @@ async def request_id_and_logging_middleware(request: Request, call_next):
     if request.url.path.startswith("/static/") and "Cache-Control" not in response.headers:
         response.headers["Cache-Control"] = "no-cache"
 
-    # Safe structured access log - never log Authorization headers, keys, or message bodies
+    key_id = str(getattr(request.state, "key_id", "-") or "-")
+    matched_route = request.scope.get("route")
+    route_label = getattr(matched_route, "path", None) or "/unmatched"
+    record_request_metric(request.method, route_label, response.status_code, duration_ms)
+
+    # Safe structured JSON access log - never log Authorization headers, keys, or chat content
     logger.info(
         "HTTP %s %s -> %d (%s ms)",
         request.method,
         request.url.path,
         response.status_code,
         duration_ms,
-        extra={"request_id": req_id},
+        extra={
+            "request_id": req_id,
+            "key_id": key_id,
+            "method": request.method,
+            "route": route_label,
+            "status": response.status_code,
+            "duration_ms": duration_ms,
+        },
     )
     return response
 
@@ -349,6 +362,37 @@ def health_check():
         "gemini_fake": is_fake,
         "auth_required": auth_required,
     }
+
+
+@app.get("/health/ready")
+def health_ready():
+    """Readiness probe verifying both SQLite database and vector store respond cleanly (auth exempt)."""
+    db_ok = False
+    vec_ok = False
+    try:
+        db_ok = bool(check_db_health())
+    except Exception:
+        db_ok = False
+    try:
+        vec_ok = bool(check_vector_store_health())
+    except Exception:
+        vec_ok = False
+
+    payload = {
+        "status": "ready" if (db_ok and vec_ok) else "not_ready",
+        "database": "ok" if db_ok else "unavailable",
+        "vector_store": "ok" if vec_ok else "unavailable",
+    }
+    return JSONResponse(status_code=200 if (db_ok and vec_ok) else 503, content=payload)
+
+
+@app.get("/metrics", dependencies=[Depends(verify_admin_key), Depends(rate_limiter)], include_in_schema=False)
+def prometheus_metrics():
+    """Admin-only Prometheus text metrics (requests, error rate, latency, active sessions)."""
+    with gemini_service._sessions_lock:
+        active_sessions = len(gemini_service.sessions)
+    body = render_prometheus_metrics(active_sessions=active_sessions)
+    return PlainTextResponse(body, media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
 @app.get("/auth/status", dependencies=[Depends(verify_api_key), Depends(rate_limiter)])

@@ -585,6 +585,13 @@ def has_active_db_keys() -> bool:
     return row is not None
 
 
+def check_db_health() -> bool:
+    """Verify SQLite memory database connectivity with a lightweight SELECT 1 probe."""
+    with closing(get_connection()) as conn:
+        row = conn.execute("SELECT 1").fetchone()
+    return row is not None and int(row[0]) == 1
+
+
 def _utc_today() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
