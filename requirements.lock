@@ -37,7 +37,7 @@ distro==1.9.0
     # via google-genai
 et-xmlfile==2.0.0
     # via openpyxl
-fastapi==0.165.0
+fastapi==0.165.1
     # via -r requirements.txt
 filelock==4.3.2
     # via
@@ -49,7 +49,7 @@ fsspec==2026.9.0
     #   torch
 google-auth==2.63.1
     # via google-genai
-google-genai==2.14.0
+google-genai==2.34.0
     # via -r requirements.txt
 gunicorn==27.0.1
     # via -r requirements.txt
@@ -111,9 +111,9 @@ packaging==26.4
     #   huggingface-hub
     #   plotly
     #   transformers
-pandas==3.1.1
+pandas==3.1.2
     # via -r requirements.txt
-plotly==7.1.0
+plotly==7.2.0
     # via -r requirements.txt
 pyasn1==0.6.5
     # via pyasn1-modules
@@ -130,7 +130,7 @@ pydantic==2.14.4
     #   typer
 pydantic-core==2.50.5
     # via pydantic
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
     # via -r requirements.txt
 pygments==2.21.0
     # via rich
@@ -140,7 +140,7 @@ python-dateutil==4.0.0
     # via pandas
 python-docx==1.2.0
     # via -r requirements.txt
-python-dotenv==1.2.2
+python-dotenv==1.2.4
     # via
     #   -r requirements.txt
     #   pydantic-settings
@@ -224,7 +224,7 @@ tzdata==2026.6
     #   python-dateutil
 urllib3==2.8.0
     # via requests
-uvicorn==0.51.0
+uvicorn==0.55.0
     # via -r requirements.txt
 websockets==16.1.1
     # via google-genai
