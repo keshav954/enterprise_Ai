@@ -61,8 +61,9 @@ class Settings(BaseSettings):
     seed_sample_data: bool = Field(default=False, validation_alias="SEED_SAMPLE_DATA")
     kb_max_distance: float = Field(default=0.85, validation_alias="KB_MAX_DISTANCE")
 
-    # Database
+    # Database & Retention
     memory_db_path: str = Field(default="data/memory.db", validation_alias="MEMORY_DB_PATH")
+    chat_retention_days: int = Field(default=90, validation_alias="CHAT_RETENTION_DAYS")
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -105,12 +106,17 @@ class Settings(BaseSettings):
             return cls.model_fields[info.field_name].default
         return v
 
-    @field_validator("max_sessions", "port", "rate_limit_per_min", "rate_limit_heavy_per_min", "max_message_chars", mode="before")
+    @field_validator("max_sessions", "port", "rate_limit_per_min", "rate_limit_heavy_per_min", "max_message_chars", "chat_retention_days", mode="before")
     @classmethod
     def _blank_int_default(cls, v, info):
         if isinstance(v, str) and not v.strip():
             return cls.model_fields[info.field_name].default
         return v
+
+    @field_validator("chat_retention_days")
+    @classmethod
+    def _clamp_retention_days(cls, v: int) -> int:
+        return max(0, int(v))
 
     @field_validator("kb_max_distance", mode="before")
     @classmethod
