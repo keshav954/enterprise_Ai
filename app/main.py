@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config.settings import is_configured_gemini_key, settings
-from app.memory.memory_service import purge_expired_messages
+from app.memory.memory_service import has_active_db_keys, purge_expired_messages
 from app.rag.rag_service import seed_sample_data
 from app.rag.vector_store import startup_vector_index_check
 from app.routes.analytics import router as analytics_router
@@ -335,7 +335,11 @@ def health_check():
     """Health check endpoint for Docker / load-balancer probes and monitoring (auth exempt)."""
     has_real_key = is_configured_gemini_key(settings.gemini_api_key or os.getenv("GEMINI_API_KEY", ""))
     is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").strip().lower() in ("1", "true", "yes")
-    auth_required = bool(settings.all_api_keys)
+    try:
+        has_db_keys = has_active_db_keys()
+    except Exception:
+        has_db_keys = False
+    auth_required = bool(settings.all_api_keys) or has_db_keys
     return {
         "status": "healthy",
         "version": app.version,
@@ -348,12 +352,16 @@ def health_check():
 @app.get("/auth/status", dependencies=[Depends(verify_api_key), Depends(rate_limiter)])
 def auth_status(request: Request):
     """Return authenticated caller metadata (model, admin flag, runtime env) safely under auth + rate limiting."""
+    try:
+        has_db_keys = has_active_db_keys()
+    except Exception:
+        has_db_keys = False
     return {
         "authenticated": True,
         "is_admin": is_admin_request(request),
         "model": settings.gemini_model,
         "env": settings.env.strip().lower(),
-        "auth_required": bool(settings.all_api_keys),
+        "auth_required": bool(settings.all_api_keys) or has_db_keys,
     }
 
 
