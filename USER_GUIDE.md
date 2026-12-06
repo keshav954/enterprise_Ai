@@ -14,7 +14,7 @@ Welcome to the **Enterprise AI Employee** platform. This guide explains how to s
 The launcher automatically:
 1. Detects or creates a Python environment.
 2. Checks your configuration (`.env`).
-3. Starts the server and opens your browser to **http://localhost:8000**.
+3. Starts the server and opens your browser to **http://127.0.0.1:8000** (or your configured `PORT`).
 
 ### Option B: Docker Production Launch
 
@@ -30,7 +30,7 @@ sudo chown -R 10001:10001 data workspace knowledge_base reports
 docker compose up -d --build
 ```
 
-Access the dashboard at **http://localhost:8000**.
+Access the dashboard at **http://127.0.0.1:8000** (or **http://localhost:8000**).
 
 ---
 
@@ -43,7 +43,7 @@ The platform is organized into 4 dedicated screens accessible from the top navig
 ```
 
 ### Screen 1: Home Dashboard
-- **Goal Bar:** Enter any business goal or question, or click quick-start chips (e.g. *Analyze monthly_sales.csv*, *Summarize handbook policies*).
+- **Goal Bar:** Enter any business goal or question, or click quick-start chips (for example *Analyze monthly_sales.csv* or *Summarize handbook policies*, which use demo files when `SEED_SAMPLE_DATA=1` or your own uploaded equivalent files).
 - **Knowledge Base Bento:** Displays active document counts, semantic chunk counts, and vector index synchronization status.
 - **Approvals Tile:** Shows pending workflow human-approval gates requiring authorization.
 - **Usage Metrics:** Displays the active foundation model (`gemini-3.8-flash`), registered tools (37 total), and server status.
@@ -68,7 +68,7 @@ The platform is organized into 4 dedicated screens accessible from the top navig
 - Manage the enterprise documents that inform the AI employee.
 - Supported file types: `.md`, `.txt`, `.pdf`, `.docx`, `.csv` (up to 5 MB per file).
 - Drop new company documents into `knowledge_base/` or upload via the Library UI.
-- Click **Rebuild Knowledge Base** to re-index all semantic vectors in the SQLite vector store.
+- Click **Rebuild Index** to re-index all semantic vectors in the SQLite vector store.
 
 ---
 
@@ -111,7 +111,7 @@ To create an instant, non-locking hot backup of your SQLite memory and vector st
 ```bash
 python scripts/backup_db.py
 ```
-Backups are timestamped and saved to `data/backups/` with rolling 7-day retention.
+Backups are timestamped and saved to `data/backups/`, keeping the 7 most recent backups by default (`--keep 7`).
 
 ---
 

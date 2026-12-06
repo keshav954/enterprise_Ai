@@ -33,7 +33,13 @@ def setup_limits(monkeypatch):
 
 def test_heavy_rate_limit_upload(monkeypatch):
     """Uploading files must be limited to RATE_LIMIT_HEAVY_PER_MIN (2/min in test)."""
+    import numpy as np
+
     from app.rag import document_loader
+
+    mock_model = MagicMock()
+    mock_model.encode.side_effect = lambda texts, **kw: np.ones((len(texts), 384), dtype=np.float32)
+    monkeypatch.setattr("app.rag.vector_store.get_embedding_model", lambda: mock_model)
 
     rate_test_file = document_loader.KNOWLEDGE_BASE_DIR / "rate_test.md"
     try:

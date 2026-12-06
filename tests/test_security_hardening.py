@@ -76,6 +76,12 @@ def test_separate_admin_keys_and_http_contextvar_propagation(monkeypatch):
     admin_hdr = {"Authorization": f"Bearer {ADMIN_KEY}"}
     user_hdr = {"Authorization": f"Bearer {USER_A_KEY}"}
 
+    import numpy as np
+
+    mock_model = MagicMock()
+    mock_model.encode.side_effect = lambda texts, **kw: np.ones((len(texts), 384), dtype=np.float32)
+    monkeypatch.setattr("app.rag.vector_store.get_embedding_model", lambda: mock_model)
+
     # Explicitly clear admin ContextVar prior to request
     set_current_admin(False)
 
@@ -242,6 +248,12 @@ def test_memory_service_fails_closed_on_empty_key_hash():
 
 
 def test_rate_limit_zero_disables_and_rejected_heavy_does_not_burn_regular(monkeypatch):
+    import numpy as np
+
+    mock_model = MagicMock()
+    mock_model.encode.side_effect = lambda texts, **kw: np.ones((len(texts), 384), dtype=np.float32)
+    monkeypatch.setattr("app.rag.vector_store.get_embedding_model", lambda: mock_model)
+
     s = Settings(_env_file=None, RATE_LIMIT_PER_MIN=0, GEMINI_API_KEY="")
     assert s.effective_rate_limit == 0
 

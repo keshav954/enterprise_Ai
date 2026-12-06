@@ -280,7 +280,7 @@ def test_one_time_legacy_migration(tmp_path, monkeypatch):
     new_mock = tmp_path / "data" / "memory.db"
 
     # Create dummy legacy database with a table
-    with sqlite3.connect(str(legacy_mock)) as conn:
+    with closing(sqlite3.connect(str(legacy_mock))) as conn:
         conn.execute("CREATE TABLE legacy_test (id INT, val TEXT);")
         conn.execute("INSERT INTO legacy_test VALUES (1, 'migrated_ok');")
         conn.commit()
@@ -289,7 +289,7 @@ def test_one_time_legacy_migration(tmp_path, monkeypatch):
     memory_service.migrate_legacy_db_if_needed(new_mock)
 
     assert new_mock.exists()
-    with sqlite3.connect(str(new_mock)) as conn:
+    with closing(sqlite3.connect(str(new_mock))) as conn:
         row = conn.execute("SELECT val FROM legacy_test WHERE id = 1;").fetchone()
         assert row[0] == "migrated_ok"
 

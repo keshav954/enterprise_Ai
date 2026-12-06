@@ -86,8 +86,16 @@ def test_upload_duplicate_without_overwrite_returns_409(seed_kb_samples):
     assert "overwrite=true" in res.json()["detail"]
 
 
-def test_upload_duplicate_with_overwrite_succeeds(tmp_path):
+def test_upload_duplicate_with_overwrite_succeeds(tmp_path, monkeypatch):
     """Uploading with overwrite=true by an admin replaces file and returns 200."""
+    from unittest.mock import MagicMock
+
+    import numpy as np
+
+    mock_model = MagicMock()
+    mock_model.encode.side_effect = lambda texts, **kw: np.ones((len(texts), 384), dtype=np.float32)
+    monkeypatch.setattr("app.rag.vector_store.get_embedding_model", lambda: mock_model)
+
     admin_headers = {"Authorization": f"Bearer {ADMIN_KEY}"}
     test_file_name = "test_overwrite_target.md"
     test_path = document_loader.KNOWLEDGE_BASE_DIR / test_file_name

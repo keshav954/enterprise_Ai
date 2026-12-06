@@ -10,7 +10,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 def test_dockerignore_excludes_runtime_state():
     dockerignore = (PROJECT_ROOT / ".dockerignore").read_text(encoding="utf-8")
-    for required in ("*.sqlite3", "data/vectors/", "knowledge_base/*", "workspace/*", "reports/*"):
+    for required in ("*.sqlite3", "data/vectors/", "knowledge_base/*", "workspace/*", "reports/*", "!samples/knowledge_base/*.md"):
         assert required in dockerignore
     assert "!knowledge_base/.gitkeep" in dockerignore
 
@@ -66,6 +66,11 @@ def test_proxy_launchers_gitignore_and_docs_consistency():
     gitignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "data/vectors/" in gitignore
     assert "data/models/" in gitignore
+    assert "reports/*" in gitignore
+    assert "!reports/.gitkeep" in gitignore
+
+    backup_src = (PROJECT_ROOT / "scripts" / "backup_db.py").read_text(encoding="utf-8")
+    assert "MEMORY_DB_PATH" in backup_src
 
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "keshav954/enterprise_Ai" in readme

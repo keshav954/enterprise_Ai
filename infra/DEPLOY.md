@@ -65,9 +65,9 @@ sudo mkdir -p /opt/enterprise-ai
 sudo chown -R ubuntu:ubuntu /opt/enterprise-ai
 cd /opt/enterprise-ai
 
-# Clone the repository
+# Clone the repository (checkout main once released, or your active release branch)
 git clone https://github.com/keshav954/enterprise_Ai.git .
-git checkout main
+git checkout fix/go-live  # or 'main' after release merge
 
 # Configure production environment variables
 cp .env.example .env
@@ -81,7 +81,8 @@ APP_API_KEY=your_generated_secret_key_here
 GEMINI_API_KEY=your_google_ai_studio_api_key_here
 GEMINI_MODEL=gemini-3.8-flash
 GEMINI_FAKE=0
-ALLOWED_ORIGINS=https://your-domain.com
+ALLOWED_ORIGINS=https://your-domain.com,https://www.your-domain.com
+FORWARDED_ALLOW_IPS=172.16.0.0/12  # Docker bridge subnet for host Nginx proxy headers
 RATE_LIMIT_PER_MIN=30
 MAX_MESSAGE_CHARS=4000
 MEMORY_DB_PATH=/app/data/memory.db
@@ -150,15 +151,14 @@ sudo certbot renew --dry-run
 
 ## 6. Automated Persistent Backups
 
-Run the built-in backup utility (`scripts/backup_db.py`) or schedule it nightly via cron:
+Run the built-in backup utility (`scripts/backup_db.py`) inside the container (matching `UID 10001` ownership) or schedule it nightly via cron:
 ```bash
-sudo mkdir -p /opt/enterprise-ai/data/backups
-python3 /opt/enterprise-ai/scripts/backup_db.py
+docker compose exec -T app python scripts/backup_db.py
 ```
 
 Add cron job to run backup nightly at 2:00 AM:
 ```bash
-(crontab -l 2>/dev/null; echo "0 2 * * * cd /opt/enterprise-ai && python3 scripts/backup_db.py >> /var/log/backup.log 2>&1") | crontab -
+(crontab -l 2>/dev/null; echo "0 2 * * * cd /opt/enterprise-ai && docker compose exec -T app python scripts/backup_db.py >> /var/log/backup.log 2>&1") | crontab -
 ```
 
 ---

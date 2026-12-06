@@ -63,7 +63,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
   - Resource-intensive routes (`RATE_LIMIT_HEAVY_PER_MIN`, default 5): document uploads, vector rebuilds, project test runs.
 - **Restricted Test Subprocess:** `run_project_tests` strictly accepts relative paths resolving inside `<project>/tests/`, rejecting CLI flag injection (`-*`), absolute paths, and traversal segments. Output is capped at 8,000 characters with a strict 60-second execution timeout.
 - **CORS Hardening (`ALLOWED_ORIGINS`):** Origins configured via comma-separated list. Wildcard `*` is strictly forbidden from combining with `allow_credentials=True`.
-- **Subresource Integrity (SRI) & XSS Protection:** Web dashboard uses DOMPurify sanitization and enforces SRI sha384 hashes with `crossorigin="anonymous"` on all CDN assets.
+- **XSS Protection & Vendored Static Assets:** Web dashboard bundles both `DOMPurify` and `marked` locally in `app/static/vendor/` for offline XSS sanitization and strict escaping.
 - **Request-ID Tracing & Safe Structured Logging:** Middleware assigns a unique `X-Request-ID` to every request. Unhandled exceptions are logged with full stack traces on the server while returning generic sanitized messages (`Internal Server Error. Request ID: ...`) to clients. Sensitive keys and message bodies are never logged.
 - **Vulnerability Disclosure (`SECURITY_CONTACT`):** Set `SECURITY_CONTACT` (e.g., `mailto:security@yourcompany.com`) to serve RFC 9116 `/.well-known/security.txt`. When unset, the endpoint returns `404 Not Found`.
 
@@ -75,7 +75,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 | **Workspace Sandboxing** | ContextVar-scoped folder isolation (`workspace/<hash[:16]>/`) | All file, code, and search tools |
 | **Abuse Mitigation** | Dual-tier sliding window rate limits (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_HEAVY_PER_MIN`) | Per API key hash |
 | **Execution Sandbox** | Whitelisted pytest paths inside `tests/`, flag denial, 60s timeout | Developer test runner |
-| **Web & Client** | DOMPurify HTML sanitization, SRI CDN integrity, CORS lockdown | Browser dashboard |
+| **Web & Client** | Vendored DOMPurify HTML sanitization, strict fail-closed escaping, CORS lockdown | Browser dashboard |
 
 ### 5. Reliability, Startup Performance & Tool Safety
 - **Lazy Initialization:** App starts in milliseconds even without a `GEMINI_API_KEY` configured. `GET /health` reports `gemini_configured=false`; `/chat` returns HTTP 503 Service Unavailable with a clear resolution message.
@@ -116,11 +116,14 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 git clone https://github.com/keshav954/enterprise_Ai.git
 cd enterprise_Ai
 
-# Install dependencies
-pip install -r requirements.txt
+# One-click setup & launch:
+# Windows: start.bat
+# macOS / Linux: chmod +x start.sh && ./start.sh
 
-# Or launch with one click (Linux/macOS: make executable first)
-chmod +x start.sh && ./start.sh
+# Or manual virtual environment setup:
+python -m venv .venv
+# Linux/macOS: source .venv/bin/activate | Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
 
 # Configure environment variables
 cp .env.example .env
@@ -150,6 +153,7 @@ Open your browser to:
 ### Universal Chat
 | Method | Endpoint | Description |
 |---|---|---|
+| `GET` | `/auth/status` | Validate caller API key and return `model`, `is_admin`, and runtime `env` |
 | `POST` | `/chat` | Send prompt to AI Employee (`message`, optional `session_id`) |
 | `GET` | `/chat/{session_id}/history` | Retrieve full message thread for session |
 | `DELETE` | `/chat/{session_id}` | Clear and reset a chat session |
@@ -180,6 +184,7 @@ Open your browser to:
 | `POST` | `/workflows/plan` | Decompose goal into steps with approval gates |
 | `GET` | `/workflows/tasks` | List all active workflows and statuses |
 | `GET` | `/workflows/tasks/{id}` | Live workflow execution logs and step breakdown |
+| `POST` | `/workflows/tasks/{id}/approval-request` | Pause workflow step and request human review |
 | `POST` | `/workflows/tasks/{id}/approve` | Submit human approval decision (`approved: true/false`) |
 | `POST` | `/workflows/tasks/{id}/verify` | Verify task deliverables against criteria |
 | `POST` | `/workflows/run-tests` | **[Admin Only]** Run pytest test runner in restricted subprocess |
@@ -190,7 +195,7 @@ Open your browser to:
 ## 🐳 Production Deployment
 
 ### 1. Single-Server AWS EC2 Production Guide
-For full setup on AWS EC2 Ubuntu Linux with Nginx reverse proxy, Certbot SSL, systemd, and automated backups, see:
+For full setup on AWS EC2 Ubuntu Linux with Docker Compose, Nginx reverse proxy, Certbot SSL, and automated backups, see:
 👉 [Production Deployment Guide (infra/DEPLOY.md)](infra/DEPLOY.md) and [Nginx Configuration (infra/nginx.conf)](infra/nginx.conf).
 
 ### 2. Docker Compose (Quickstart)

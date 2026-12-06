@@ -57,3 +57,4 @@ scripts/
 # Documentation
 *.md
 !knowledge_base/*.md
+!samples/knowledge_base/*.md

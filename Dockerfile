@@ -74,7 +74,7 @@ EXPOSE 8000
 
 # Health check with 90s start-period to accommodate cold-start model initialization
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)" || exit 1
+    CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://localhost:{os.environ.get(\"PORT\", \"8000\")}/health', timeout=5)" || exit 1
 
 # Production gunicorn entrypoint (single ASGI worker; configurable trusted proxy IPs)
-CMD ["sh", "-c", "exec python -m gunicorn app.main:app --worker-class uvicorn.workers.UvicornWorker --workers 1 --bind 0.0.0.0:8000 --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" --timeout 120 --access-logfile - --error-logfile -"]
+CMD ["sh", "-c", "exec python -m gunicorn app.main:app --worker-class uvicorn.workers.UvicornWorker --workers 1 --bind \"0.0.0.0:${PORT:-8000}\" --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" --timeout 120 --access-logfile - --error-logfile -"]

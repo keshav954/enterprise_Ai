@@ -23,9 +23,12 @@ print("API Loaded: True | Model:", settings.gemini_model)
 
 client = genai.Client(api_key=api_key)
 
-response = client.models.generate_content(
-    model=settings.gemini_model,
-    contents="Say hello in one sentence."
-)
-
-print(response.text)
+try:
+    response = client.models.generate_content(
+        model=settings.gemini_model,
+        contents="Say hello in one sentence."
+    )
+    print(response.text)
+except Exception as exc:
+    print(f"ERROR: Gemini API test call failed: {exc}", file=sys.stderr)
+    sys.exit(1)
