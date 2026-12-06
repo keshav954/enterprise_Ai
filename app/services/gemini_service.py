@@ -164,6 +164,55 @@ _UNTRUSTED_DATA_TOOLS = {
 }
 
 
+def _is_quota_error(error_msg: str) -> bool:
+    upper = error_msg.upper()
+    return "RESOURCE_EXHAUSTED" in upper or "429" in upper or "QUOTA" in upper
+
+
+def _friendly_gemini_failure(
+    session_id: str,
+    active_model: str,
+    error: Exception,
+    fallback_candidates: list[str],
+    tools_executed: list,
+    during_tool_loop: bool = False,
+) -> Dict[str, Any]:
+    """Build a structured, beginner-friendly failure payload with appropriate HTTP error_status."""
+    err_str = str(error)
+    suggested_fallback = fallback_candidates[0] if fallback_candidates else "gemini-3.5-flash-lite"
+    phase = " during tool execution" if during_tool_loop else ""
+
+    if _is_quota_error(err_str):
+        friendly = (
+            f"⚠️ **Gemini API Quota Exceeded for `{active_model}`{phase}**\n\n"
+            "Your Google Gemini API quota or rate limit has been reached.\n\n"
+            "**How to resolve:**\n"
+            "- Wait a minute before retrying, or\n"
+            "- Replace `GEMINI_API_KEY` in your `.env` file with a key that has available quota, or\n"
+            f"- Switch `GEMINI_MODEL` in `.env` (for example `{suggested_fallback}`) and restart."
+        )
+        return {
+            "session_id": session_id,
+            "reply": friendly,
+            "tools_executed": tools_executed,
+            "error_status": 429,
+        }
+
+    friendly = (
+        f"⚠️ **Google Gemini Service Unavailable (`{active_model}`{phase})**\n\n"
+        "Every configured Gemini model failed or is temporarily unavailable.\n\n"
+        "**How to resolve:**\n"
+        "- Please try your request again in a few moments, or\n"
+        f"- Check your network / `GEMINI_API_KEY` and consider setting `GEMINI_MODEL={suggested_fallback}` in `.env`."
+    )
+    return {
+        "session_id": session_id,
+        "reply": friendly,
+        "tools_executed": tools_executed,
+        "error_status": 503,
+    }
+
+
 def execute_tool_call(call) -> str:
     """
     Executes a single tool call from Gemini and returns string output.
@@ -243,89 +292,83 @@ def send_message(
                     )
 
             active_model = settings.gemini_model
-            max_sessions = max(1, int(settings.max_sessions or 1))
+            fallback_candidates = [m for m in settings.fallback_models if m != active_model]
 
+            def _create_chat_for_model(model_name: str):
+                return client.chats.create(
+                    model=model_name,
+                    history=chat_history if chat_history else None,
+                    config=types.GenerateContentConfig(
+                        system_instruction=SYSTEM_PROMPT,
+                        tools=TOOLS,
+                    ),
+                )
+
+            chat = None
             with _sessions_lock:
-                if session_id not in sessions:
-                    while len(sessions) >= max_sessions:
-                        oldest, _ = sessions.popitem(last=False)
-                        session_owners.pop(oldest, None)
-
-                    sessions[session_id] = client.chats.create(
-                        model=active_model,
-                        history=chat_history if chat_history else None,
-                        config=types.GenerateContentConfig(
-                            system_instruction=SYSTEM_PROMPT,
-                            tools=TOOLS,
-                        ),
-                    )
-                    session_owners[session_id] = effective_hash
-                else:
+                if session_id in sessions:
                     sessions.move_to_end(session_id)
-                chat = sessions[session_id]
+                    chat = sessions[session_id]
 
             try:
+                if chat is None:
+                    max_sessions = max(1, int(settings.max_sessions or 1))
+                    created = _create_chat_for_model(active_model)
+                    with _sessions_lock:
+                        while len(sessions) >= max_sessions:
+                            oldest, _ = sessions.popitem(last=False)
+                            session_owners.pop(oldest, None)
+                        sessions[session_id] = created
+                        session_owners[session_id] = effective_hash
+                    chat = created
                 response = chat.send_message(message)
             except Exception as e:
+                _evict_memory_chat(session_id)
                 error_msg = str(e)
-                fallback_candidates = [m for m in settings.fallback_models if m != active_model]
-                if "503" in error_msg or "UNAVAILABLE" in error_msg or "high demand" in error_msg:
-                    fallback_succeeded = False
-                    for fb_model in fallback_candidates:
-                        logger.warning(
-                            "Model %s unavailable due to high demand (503). Falling back to %s.",
-                            active_model,
-                            fb_model,
-                        )
-                        try:
-                            fallback_chat = client.chats.create(
-                                model=fb_model,
-                                history=chat_history if chat_history else None,
-                                config=types.GenerateContentConfig(
-                                    system_instruction=SYSTEM_PROMPT,
-                                    tools=TOOLS,
-                                ),
-                            )
-                            response = fallback_chat.send_message(message)
-                            with _sessions_lock:
-                                sessions[session_id] = fallback_chat
-                            chat = fallback_chat
-                            active_model = fb_model
-                            fallback_succeeded = True
-                            break
-                        except Exception as fb_err:
-                            logger.error("Fallback model %s also failed: %s", fb_model, fb_err)
-
-                    if not fallback_succeeded:
-                        suggested_fallback = fallback_candidates[0] if fallback_candidates else "gemini-3.5-flash-lite"
-                        friendly_err = (
-                            f"⚠️ **Google Gemini Service Unavailable for `{active_model}` (503)**\n\n"
-                            "This model is currently experiencing temporary high demand spikes on Google's servers.\n\n"
-                            "**How to resolve:**\n"
-                            "- Please try your request again in a few moments, or\n"
-                            f"- Set `GEMINI_MODEL={suggested_fallback}` in your `.env` for immediate low-latency responses."
-                        )
-                        return {
-                            "session_id": session_id,
-                            "reply": friendly_err,
-                            "tools_executed": [],
-                        }
-                elif "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
-                    friendly_err = (
-                        f"⚠️ **Gemini API Quota Exceeded for `{active_model}`**\n\n"
-                        "Your Google Gemini API free-tier quota has been exhausted for this model.\n\n"
-                        "**How to resolve:**\n"
-                        "- Replace `GEMINI_API_KEY` in your `.env` file with a new key from [Google AI Studio](https://aistudio.google.com/).\n"
-                        "- Or switch to another model in `.env` (e.g. via `GEMINI_MODEL`).\n"
-                        "- Then restart the application."
+                if _is_quota_error(error_msg):
+                    return _friendly_gemini_failure(
+                        session_id,
+                        active_model,
+                        e,
+                        fallback_candidates,
+                        [],
                     )
-                    return {
-                        "session_id": session_id,
-                        "reply": friendly_err,
-                        "tools_executed": [],
-                    }
-                else:
-                    raise
+
+                fallback_succeeded = False
+                last_error: Exception = e
+                for fb_model in fallback_candidates:
+                    logger.warning(
+                        "Model %s failed (%s). Falling back to %s.",
+                        active_model,
+                        error_msg,
+                        fb_model,
+                    )
+                    try:
+                        fallback_chat = _create_chat_for_model(fb_model)
+                        response = fallback_chat.send_message(message)
+                        with _sessions_lock:
+                            max_sessions = max(1, int(settings.max_sessions or 1))
+                            while len(sessions) >= max_sessions:
+                                oldest, _ = sessions.popitem(last=False)
+                                session_owners.pop(oldest, None)
+                            sessions[session_id] = fallback_chat
+                            session_owners[session_id] = effective_hash
+                        chat = fallback_chat
+                        active_model = fb_model
+                        fallback_succeeded = True
+                        break
+                    except Exception as fb_err:
+                        last_error = fb_err
+                        logger.error("Fallback model %s also failed: %s", fb_model, fb_err)
+
+                if not fallback_succeeded:
+                    return _friendly_gemini_failure(
+                        session_id,
+                        active_model,
+                        last_error,
+                        fallback_candidates,
+                        [],
+                    )
 
             tools_executed = []
             loop_count = 0
@@ -365,28 +408,14 @@ def send_message(
                         response = chat.send_message(function_responses)
                     except Exception as e:
                         _evict_memory_chat(session_id)
-                        error_msg = str(e)
-                        if "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
-                            friendly_err = (
-                                "⚠️ **Gemini API Quota Exceeded during tool execution**\n\n"
-                                "Rate limit reached on model `" + active_model + "`. Please update your API key in `.env`."
-                            )
-                            return {
-                                "session_id": session_id,
-                                "reply": friendly_err,
-                                "tools_executed": tools_executed,
-                            }
-                        if "503" in error_msg or "UNAVAILABLE" in error_msg or "high demand" in error_msg:
-                            friendly_err = (
-                                "⚠️ **Google Gemini Service Unavailable during tool execution (503)**\n\n"
-                                "Model `" + active_model + "` experienced high demand spikes on Google's servers. Please try again in a few moments."
-                            )
-                            return {
-                                "session_id": session_id,
-                                "reply": friendly_err,
-                                "tools_executed": tools_executed,
-                            }
-                        raise
+                        return _friendly_gemini_failure(
+                            session_id,
+                            active_model,
+                            e,
+                            fallback_candidates,
+                            tools_executed,
+                            during_tool_loop=True,
+                        )
                 else:
                     break
 

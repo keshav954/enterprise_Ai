@@ -187,9 +187,17 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (response.status === 429) {
-        const retryAfter = response.headers.get('Retry-After') || '30';
-        showToast(`Rate limit reached (429). Retry-After: ${retryAfter} seconds.`, 'toast-attention');
-        return { ok: false, status: 429, retryAfter, data: null };
+        const retryAfter = response.headers.get('Retry-After') || '';
+        let errDetail = '';
+        try {
+          const errJson = await response.json();
+          if (errJson && errJson.detail) errDetail = errJson.detail;
+        } catch (_) {}
+        const toastMsg = errDetail
+          ? String(errDetail).replace(/[*`#]/g, '').split('\n')[0]
+          : `Rate limit reached (429). Retry-After: ${retryAfter || '30'} seconds.`;
+        showToast(toastMsg, 'toast-attention');
+        return { ok: false, status: 429, retryAfter: retryAfter || '30', detail: errDetail, data: null };
       }
 
       if (!response.ok) {
@@ -879,26 +887,34 @@ document.addEventListener('DOMContentLoaded', () => {
       let errMessage = 'Failed to execute task.';
       if (res.status === 401) errMessage = 'Authentication failed. Please configure your API key.';
       else if (res.status === 403) errMessage = 'Access denied (403). Admin privileges may be required.';
-      else if (res.status === 429) errMessage = `Rate limit exceeded (429). Retry after ${res.retryAfter || 30} seconds.`;
-      else if (res.detail) errMessage = `Error: ${res.detail}`;
+      else if (res.status === 429) {
+        errMessage = res.detail || `Rate limit or quota exceeded (429). Retry after ${res.retryAfter || 30} seconds.`;
+      } else if (res.status === 503) {
+        errMessage = res.detail || 'AI service is temporarily unavailable (503). Please try again shortly.';
+      } else if (res.detail) {
+        errMessage = `Error: ${res.detail}`;
+      }
 
+      const shortSummary = String(errMessage).replace(/[*`#]/g, '').split('\n')[0];
       if (assistantPlanSteps) {
         assistantPlanSteps.innerHTML = `
           <div class="plan-step-item">
             <div class="step-info">
               <span class="step-state-dot failed"></span>
-              <span class="step-text">${escapeHtml(errMessage)}</span>
+              <span class="step-text">${escapeHtml(shortSummary)}</span>
             </div>
-            <span class="step-tool-tag">error</span>
+            <span class="step-tool-tag">${escapeHtml(String(res.status || 'error'))}</span>
           </div>
         `;
       }
 
       if (assistantResultBody) {
+        const formattedDetail = typeof sanitizeAndRenderMarkdown === 'function'
+          ? sanitizeAndRenderMarkdown(errMessage)
+          : `<p>${escapeHtml(errMessage)}</p>`;
         assistantResultBody.innerHTML = `
           <div class="result-error-banner" role="alert">
-            <p><strong>Task Execution Error</strong></p>
-            <p>${escapeHtml(errMessage)}</p>
+            ${formattedDetail}
           </div>
         `;
       }

@@ -27,11 +27,17 @@ def chat(request: ChatRequest, req: Request):
     is_admin = is_admin_request(req)
     set_current_admin(is_admin)
     try:
-        return send_message(
+        result = send_message(
             message=request.message,
             session_id=request.session_id,
             key_hash=key_hash,
         )
+        if isinstance(result, dict) and result.get("error_status"):
+            raise HTTPException(
+                status_code=int(result["error_status"]),
+                detail=result.get("reply") or "AI service temporarily unavailable.",
+            )
+        return result
     except HTTPException:
         raise
     except Exception:

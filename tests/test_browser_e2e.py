@@ -395,3 +395,66 @@ def test_dashboard_prompts_for_api_key_on_first_load(browser_context, live_serve
     modal.wait_for(state="hidden", timeout=5000)
 
     page.close()
+
+
+def test_dashboard_renders_friendly_429_and_503_chat_failures(browser_context, live_server_url):
+    """Dashboard renders friendly 429 quota and 503 outage messages in .result-error-banner."""
+    page = browser_context.new_page()
+    page_errors = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    # Intercept /chat with a friendly 429 quota error payload
+    page.route(
+        "**/chat",
+        lambda route: route.fulfill(
+            status=429,
+            content_type="application/json",
+            body=json.dumps(
+                {
+                    "detail": (
+                        "⚠️ **Gemini API Quota Exceeded for `gemini-3.8-flash`**\n\n"
+                        "Your Google Gemini API quota or rate limit has been reached."
+                    )
+                }
+            ),
+        ),
+    )
+
+    page.goto(f"{live_server_url}/dashboard")
+    page.wait_for_selector("#home-prompt-input", timeout=8000)
+    page.locator("#home-prompt-input").fill("Test quota failure message")
+    page.locator("#btn-home-start").click()
+
+    banner = page.locator("#assistant-result-body .result-error-banner")
+    banner.wait_for(state="visible", timeout=8000)
+    assert "Gemini API Quota Exceeded" in banner.inner_text()
+    assert page.locator("#assistant-plan-status").inner_text() == "Failed"
+
+    # Now switch route interception to 503 total model failure and submit follow-up
+    page.unroute("**/chat")
+    page.route(
+        "**/chat",
+        lambda route: route.fulfill(
+            status=503,
+            content_type="application/json",
+            body=json.dumps(
+                {
+                    "detail": (
+                        "⚠️ **Google Gemini Service Unavailable (`gemini-3.8-flash`)**\n\n"
+                        "Every configured Gemini model failed or is temporarily unavailable."
+                    )
+                }
+            ),
+        ),
+    )
+    page.locator("#assistant-followup-input").fill("Retry during total outage")
+    page.locator("#btn-assistant-send").click()
+
+    banner.wait_for(state="visible", timeout=8000)
+    page.wait_for_function(
+        "() => { const b = document.querySelector('#assistant-result-body .result-error-banner'); "
+        "return b && b.textContent.includes('Every configured Gemini model failed'); }",
+        timeout=8000,
+    )
+    assert page_errors == []
+    page.close()
