@@ -78,6 +78,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const homeUsageTools = document.getElementById('home-usage-tools');
   const homeUsageRequests = document.getElementById('home-usage-requests');
   const homeUsageWorkflows = document.getElementById('home-usage-workflows');
+  const appFooterVersion = document.getElementById('app-footer-version');
 
   // --- DOM Elements: Assistant Screen ---
   const assistantSessionId = document.getElementById('assistant-session-id');
@@ -1171,6 +1172,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     setOnlineStatus(true);
+    if (appFooterVersion && healthRes.data.version) {
+      appFooterVersion.textContent = `v${healthRes.data.version}`;
+    }
     state.authRequired = Boolean(healthRes.data.auth_required);
     const isFake = Boolean(healthRes.data.gemini_fake);
 

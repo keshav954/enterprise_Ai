@@ -1,4 +1,6 @@
 import logging
+import tomllib
+from pathlib import Path
 from typing import List
 
 from pydantic import AliasChoices, Field, field_validator
@@ -6,6 +8,24 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 _warned_legacy_tokens: set[str] = set()
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def get_app_version() -> str:
+    """Read the canonical application version from pyproject.toml."""
+    pyproject_path = PROJECT_ROOT / "pyproject.toml"
+    try:
+        with pyproject_path.open("rb") as f:
+            data = tomllib.load(f)
+        version = str(data.get("project", {}).get("version", "")).strip()
+        if version:
+            return version
+    except Exception:
+        pass
+    return "0.5.0"
+
+
+APP_VERSION = get_app_version()
 
 # Single source of truth for default LLM model and fallback chain
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"

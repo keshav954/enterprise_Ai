@@ -267,6 +267,21 @@ GEMINI_FAKE=1 ENV=development pytest -m "not slow" --cov=app --cov-fail-under=80
 
 ---
 
+## 🚀 Go-live checklist
+
+Review and complete every item below before exposing the server to real users:
+
+- [ ] **Production mode:** Set `ENV=production` and `GEMINI_FAKE=0` in `.env`.
+- [ ] **Strong API keys:** Generate a random 32+ character `APP_API_KEY` (and optional `APP_ADMIN_KEYS` or CLI-issued keys via `python -m app.cli keys create`). Never leave placeholder keys.
+- [ ] **Gemini API key & model check:** Set a valid `GEMINI_API_KEY` and manually verify your `GEMINI_MODEL` name works cleanly in your environment.
+- [ ] **Security contact:** Set `SECURITY_CONTACT=mailto:security@your-domain.com` so `/.well-known/security.txt` is published cleanly.
+- [ ] **Exact domain in CORS:** Replace localhost defaults in `ALLOWED_ORIGINS` with your exact `https://your-domain.com` origin (never use `*` with credentials).
+- [ ] **HTTPS enabled:** Switch on the HTTPS server block in [`infra/nginx.conf`](infra/nginx.conf) with your real domain and Certbot SSL certificates (see [`infra/DEPLOY.md`](infra/DEPLOY.md#turn-on-https)).
+- [ ] **Backup & restore verified:** Run a backup (`scripts/backup_db.py`) and confirm a dry-run/test restore (`scripts/restore_db.py --dry-run`) succeeds on your target server.
+- [ ] **Uptime monitoring & legal pages:** Connect UptimeRobot / Better Stack to `/health/ready` ([`infra/uptime-and-alerts.md`](infra/uptime-and-alerts.md)), and fill in placeholders in [`docs/PRIVACY.md`](docs/PRIVACY.md) and [`SUPPORT.md`](SUPPORT.md).
+
+---
+
 ## 📄 License
 
 This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.

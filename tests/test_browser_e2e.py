@@ -200,6 +200,7 @@ def test_screen_1_home_loads_and_calls_endpoints(browser_context, live_server_ur
     )
     usage_text = page.locator("#home-usage-requests").inner_text()
     assert "/" in usage_text
+    assert page.locator("#app-footer-version").inner_text().startswith("v0.")
     assert failed_http == []
     assert page_errors == []
 

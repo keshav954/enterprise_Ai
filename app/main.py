@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config.settings import is_configured_gemini_key, settings
+from app.config.settings import APP_VERSION, is_configured_gemini_key, settings
 from app.memory.memory_service import check_db_health, has_active_db_keys, purge_expired_messages
 from app.monitoring import JsonLogFormatter, RequestIdFilter, record_request_metric, render_prometheus_metrics
 from app.rag.rag_service import seed_sample_data
@@ -194,7 +194,7 @@ is_production = settings.env.strip().lower() == "production"
 
 app = FastAPI(
     title="Enterprise AI Employee API",
-    version="0.5.0",
+    version=APP_VERSION,
     lifespan=lifespan,
     docs_url=None if is_production else "/docs",
     redoc_url=None if is_production else "/redoc",
