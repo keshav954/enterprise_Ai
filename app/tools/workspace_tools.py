@@ -48,6 +48,23 @@ def is_agent_execution() -> bool:
     return bool(in_agent_execution.get())
 
 
+def wrap_untrusted_data(content: str, label: str = "DATA", source: str = "") -> str:
+    """
+    Wrap external file, spreadsheet, or document text in clear data delimiters
+    and neutralize any forged closing markers so the model treats content strictly as DATA.
+    """
+    clean_label = re.sub(r"[^A-Z0-9_]", "_", str(label or "DATA").upper())
+    raw = "" if content is None else str(content)
+    safe_body = raw.replace("<<<END_UNTRUSTED_", "<<<ESCAPED_END_UNTRUSTED_")
+    safe_source = str(source or "").replace('"', "'").replace("\n", " ").strip()
+    source_attr = f' source="{safe_source}"' if safe_source else ""
+    return (
+        f"<<<BEGIN_UNTRUSTED_{clean_label}{source_attr}>>>\n"
+        f"{safe_body}\n"
+        f"<<<END_UNTRUSTED_{clean_label}>>>"
+    )
+
+
 def get_workspace_dir() -> Path:
     """
     Returns the sandboxed workspace directory for the current caller.
@@ -237,7 +254,10 @@ def read_workspace_file(filename: str):
             return f"Error: File '{filename}' exceeds maximum allowed size of 1 MB."
 
         with open(target_path, "r", encoding="utf-8", errors="replace") as f:
-            return f.read()
+            text = f.read()
+        if is_agent_execution():
+            return wrap_untrusted_data(text, label="FILE", source=filename)
+        return text
     except (PermissionError, ValueError):
         return "Access Denied."
     except Exception as e:
@@ -441,28 +461,56 @@ def rename_workspace_item(old_name: str, new_name: str):
 def move_workspace_item(source: str, destination: str):
     """
     Moves a file or folder to another location within workspace without overwriting existing targets.
+    In agent mode, requires prior explicit human approval.
     """
     try:
-        source_path = safe_workspace_path(source)
-        destination_path = safe_workspace_path(destination)
+        agent_mode = is_agent_execution()
+        reserved_task_id: str | None = None
+        if agent_mode:
+            from app.tools.workflow_tools import reserve_human_approval, restore_human_approval
 
-        if not source_path.exists():
-            return "Source not found."
-        if destination_path.exists():
-            return "Destination already exists."
+            reserved_task_id = reserve_human_approval(get_current_key_hash(), target_path=source)
+            if not reserved_task_id:
+                return (
+                    "Approval Required: Moving workspace items requires explicit prior human approval "
+                    "in the Approvals workflow panel before execution."
+                )
 
-        resolved_workspace = get_workspace_dir().resolve()
-        if source_path.is_dir():
-            if destination_path == source_path or destination_path.is_relative_to(source_path):
-                return "Error: Cannot move a directory into itself."
-            _validate_tree_for_transfer(source_path, resolved_workspace)
-        elif source_path.is_symlink():
-            return "Access Denied."
-        elif source_path.stat().st_size > MAX_FILE_BYTES:
-            return "Error: File exceeds maximum allowed size of 1 MB."
+        try:
+            source_path = safe_workspace_path(source)
+            destination_path = safe_workspace_path(destination)
 
-        destination_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source_path), str(destination_path))
+            if not source_path.exists():
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "Source not found."
+            if destination_path.exists():
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "Destination already exists."
+
+            resolved_workspace = get_workspace_dir().resolve()
+            if source_path.is_dir():
+                if destination_path == source_path or destination_path.is_relative_to(source_path):
+                    if reserved_task_id:
+                        restore_human_approval(reserved_task_id, get_current_key_hash())
+                    return "Error: Cannot move a directory into itself."
+                _validate_tree_for_transfer(source_path, resolved_workspace)
+            elif source_path.is_symlink():
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "Access Denied."
+            elif source_path.stat().st_size > MAX_FILE_BYTES:
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return "Error: File exceeds maximum allowed size of 1 MB."
+
+            destination_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source_path), str(destination_path))
+        except Exception:
+            if reserved_task_id:
+                restore_human_approval(reserved_task_id, get_current_key_hash())
+            raise
         return f"Successfully moved '{source}' to '{destination}'."
     except PermissionError:
         return "Access Denied."

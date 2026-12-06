@@ -32,6 +32,7 @@ from app.tools.workspace_tools import (
     in_agent_execution,
     set_agent_execution,
     set_current_key_hash,
+    wrap_untrusted_data,
 )
 
 logger = logging.getLogger(__name__)
@@ -149,6 +150,20 @@ def verify_configured_model_availability(current_settings=None, client=None) -> 
     return True
 
 
+_UNTRUSTED_DATA_TOOLS = {
+    "search_knowledge_base",
+    "compare_documents",
+    "read_workspace_file",
+    "read_workspace_lines",
+    "read_multiple_workspace_files",
+    "search_text_in_workspace",
+    "search_workspace_text",
+    "analyze_csv_file",
+    "analyze_excel_file",
+    "calculate_data_summary",
+}
+
+
 def execute_tool_call(call) -> str:
     """
     Executes a single tool call from Gemini and returns string output.
@@ -167,8 +182,10 @@ def execute_tool_call(call) -> str:
     token = set_agent_execution(True)
     try:
         tool_fn = TOOL_MAP[func_name]
-        result = tool_fn(**func_args)
-        return str(result)
+        result = str(tool_fn(**func_args))
+        if func_name in _UNTRUSTED_DATA_TOOLS and "<<<BEGIN_UNTRUSTED_" not in result:
+            result = wrap_untrusted_data(result, label="TOOL_DATA", source=func_name)
+        return result
     except Exception as e:
         return f"Error executing tool '{func_name}': {str(e)}"
     finally:
