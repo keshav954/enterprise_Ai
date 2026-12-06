@@ -2,6 +2,7 @@ from typing import List, Union
 
 from app.tools.workspace_tools import (
     MAX_FILE_BYTES,
+    check_workspace_quota,
     get_current_key_hash,
     get_workspace_dir,
     is_agent_execution,
@@ -117,10 +118,18 @@ def replace_text_in_file(filename: str, old_text: str, new_text: str):
                 return "Target text to replace was not found in file."
 
             new_content = content.replace(old_text, new_text)
-            if len(new_content.encode("utf-8")) > MAX_FILE_BYTES:
+            new_bytes = len(new_content.encode("utf-8"))
+            if new_bytes > MAX_FILE_BYTES:
                 if reserved_task_id:
                     restore_human_approval(reserved_task_id, get_current_key_hash())
                 return "Error: Resulting file size would exceed 1 MB limit."
+
+            delta_bytes = max(0, new_bytes - len(content.encode("utf-8")))
+            quota_err = check_workspace_quota(additional_files=0, additional_bytes=delta_bytes)
+            if quota_err:
+                if reserved_task_id:
+                    restore_human_approval(reserved_task_id, get_current_key_hash())
+                return quota_err
 
             with open(target, "w", encoding="utf-8") as f:
                 f.write(new_content)

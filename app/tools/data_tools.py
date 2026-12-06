@@ -13,6 +13,7 @@ import plotly.express as px
 
 from app.tools.workspace_tools import (
     _is_hidden_rel_path,
+    check_directory_quota,
     get_current_key_hash,
     get_workspace_dir,
     is_sensitive_filename,
@@ -267,6 +268,16 @@ def create_data_chart(filename: str, x_column: str, y_column: str, chart_type: s
     if not out_path.is_relative_to(resolved_charts):
         return "Access Denied: Invalid chart output path."
 
+    delta_files = 0 if out_path.exists() else 1
+    quota_err = check_directory_quota(
+        charts_dir,
+        additional_files=delta_files,
+        additional_bytes=1,
+        label="Reports",
+    )
+    if quota_err:
+        return quota_err
+
     try:
         if chart_type == "bar":
             fig = px.bar(df, x=x_column, y=y_column, title=chart_title, template="plotly_dark")
@@ -316,6 +327,20 @@ def generate_analysis_report(filename: str, title: str, findings: str) -> str:
         "All calculations were computed deterministically via Pandas/NumPy. Predictions and extrapolations are clearly distinguished from recorded figures.",
     ]
 
-    report_path.write_text("\n".join(report_content), encoding="utf-8")
+    report_text = "\n".join(report_content)
+    encoded_bytes = len(report_text.encode("utf-8"))
+    existing_bytes = report_path.stat().st_size if report_path.exists() else 0
+    delta_files = 0 if report_path.exists() else 1
+    delta_bytes = max(0, encoded_bytes - existing_bytes)
+    quota_err = check_directory_quota(
+        reports_dir,
+        additional_files=delta_files,
+        additional_bytes=delta_bytes,
+        label="Reports",
+    )
+    if quota_err:
+        return quota_err
+
+    report_path.write_text(report_text, encoding="utf-8")
     return f"Report successfully generated and saved to: `reports/{report_filename}`."
 
