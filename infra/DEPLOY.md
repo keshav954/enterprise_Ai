@@ -126,26 +126,44 @@ Expected response (unauthenticated callers do not see `model`):
 
 ---
 
-## 5. Nginx Reverse Proxy & SSL Setup
+## 5. Nginx Reverse Proxy & Turn on HTTPS
 
-Install and configure Nginx:
+### Step A: Start with HTTP-Only (Local or Pre-SSL Testing)
+Install Nginx and activate the site configuration:
 ```bash
 sudo cp infra/nginx.conf /etc/nginx/sites-available/enterprise-ai
-sudo ln -s /etc/nginx/sites-available/enterprise-ai /etc/nginx/sites-enabled/
+sudo ln -sf /etc/nginx/sites-available/enterprise-ai /etc/nginx/sites-enabled/enterprise-ai
 sudo rm -f /etc/nginx/sites-enabled/default
 sudo nginx -t
 sudo systemctl restart nginx
 ```
+By default, `set $redirect_to_https 0;` is active so HTTP on port `80` works immediately without SSL certificates.
 
-Obtain a free Let's Encrypt SSL certificate:
-```bash
-sudo certbot --nginx -d your-domain.com -d www.your-domain.com
-```
-
-Test automatic SSL renewal:
-```bash
-sudo certbot renew --dry-run
-```
+### Step B: Turn on HTTPS (Step-by-Step for Production)
+1. **Point your domain's DNS `A` record** (both `your-domain.com` and `www.your-domain.com`) to your server's public IPv4 address. Wait until `dig +short your-domain.com` returns your server IP.
+2. **Allow ports 80 and 443** in your firewall (`sudo ufw allow 80/tcp; sudo ufw allow 443/tcp`) and cloud Security Group.
+3. **Create a free Let's Encrypt certificate with Certbot:**
+   ```bash
+   sudo mkdir -p /var/www/certbot
+   sudo apt install -y certbot python3-certbot-nginx
+   sudo certbot certonly --webroot -w /var/www/certbot -d your-domain.com -d www.your-domain.com
+   ```
+   *(Or run `sudo certbot --nginx -d your-domain.com -d www.your-domain.com` to let Certbot edit the Nginx config automatically.)*
+4. **Flip the HTTPS switch in `/etc/nginx/sites-available/enterprise-ai`:**
+   - Change `set $redirect_to_https 0;` to `set $redirect_to_https 1;`.
+   - Replace `your-domain.com` with your real domain name.
+   - Remove the `# HTTPS_BLOCK: ` prefix from every line of the HTTPS server block at the bottom of `infra/nginx.conf`.
+5. **Update `ALLOWED_ORIGINS` in `.env`** to `https://your-domain.com,https://www.your-domain.com` and restart the app container (`docker compose up -d`).
+6. **Validate and reload Nginx:**
+   ```bash
+   sudo nginx -t
+   sudo systemctl reload nginx
+   ```
+7. **Verify automatic certificate renewal:**
+   ```bash
+   sudo certbot renew --dry-run
+   ```
+   Certbot installs a systemd timer (`systemctl status certbot.timer`) that renews certificates automatically before expiry.
 
 ---
 

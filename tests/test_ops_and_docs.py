@@ -79,3 +79,22 @@ def test_proxy_launchers_gitignore_and_docs_consistency():
     assert "approve_task_step" not in readme
     assert "Complete 37-Tool Registry" in readme
 
+
+def test_nginx_https_docs_and_ci_config():
+    nginx_conf = (PROJECT_ROOT / "infra" / "nginx.conf").read_text(encoding="utf-8")
+    assert "limit_req zone=api_limit burst=10 nodelay;" in nginx_conf
+    assert "client_max_body_size 5M;" in nginx_conf
+    assert "set $redirect_to_https 0;" in nginx_conf
+    assert "# HTTPS_BLOCK:" in nginx_conf
+    assert 'add_header X-Frame-Options "DENY" always;' in nginx_conf
+    assert 'add_header Strict-Transport-Security' in nginx_conf
+
+    deploy_md = (PROJECT_ROOT / "infra" / "DEPLOY.md").read_text(encoding="utf-8")
+    assert "Turn on HTTPS" in deploy_md
+    assert "certbot" in deploy_md
+    assert "certbot renew --dry-run" in deploy_md
+
+    ci_yml = (PROJECT_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "nginx -t" in ci_yml
+    assert "nginx:1.27-alpine" in ci_yml
+
