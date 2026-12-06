@@ -165,10 +165,10 @@ class Settings(BaseSettings):
 
     @property
     def api_keys(self) -> List[str]:
-        """Returns parsed list of valid API keys from APP_API_KEY or legacy API_AUTH_TOKEN."""
+        """Returns parsed list of valid API keys from APP_API_KEY or deprecated API_AUTH_TOKEN."""
         app_key = (self.app_api_key or "").strip()
         legacy_key = (self.api_auth_token or "").strip()
-        if legacy_key and not app_key and legacy_key not in _warned_legacy_tokens:
+        if legacy_key and legacy_key not in _warned_legacy_tokens:
             _warned_legacy_tokens.add(legacy_key)
             logger.warning(
                 "DEPRECATION WARNING: 'API_AUTH_TOKEN' is deprecated and will be removed in a future release. "
