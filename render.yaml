@@ -2,10 +2,14 @@ services:
   - type: web
     name: enterprise-ai-employee
     env: docker
-    plan: starter
+    plan: standard
     region: oregon
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
+    # Note: Dockerfile runs as non-root UID 10001 (appuser). Ensure Render persistent disk
+    # mount at /app/data allows UID 10001 write access at boot.
+    # Also note that Render allows one disk mount here (/app/data); workspace/, knowledge_base/,
+    # and reports/ remain container-ephemeral unless redirected under /app/data.
     disk:
       name: enterprise-ai-data
       mountPath: /app/data

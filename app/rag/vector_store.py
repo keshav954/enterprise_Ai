@@ -16,7 +16,7 @@ import numpy as np
 
 from app.config.settings import settings
 from app.rag import document_loader
-from app.rag.document_loader import SUPPORTED_EXTENSIONS, build_documents
+from app.rag.document_loader import build_documents, iter_kb_documents
 
 logger = logging.getLogger(__name__)
 
@@ -29,14 +29,25 @@ EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 TOP_K = 5
 MAX_DISTANCE = 0.85
 
-_store_lock = threading.Lock()
+_store_lock = threading.RLock()
+_model_lock = threading.Lock()
 
 
 @lru_cache(maxsize=1)
-def get_embedding_model():
-    """Load the embedding model once and reuse it (lazy load)."""
+def _load_sentence_transformer():
     from sentence_transformers import SentenceTransformer
+
     return SentenceTransformer(EMBEDDING_MODEL)
+
+
+def get_embedding_model():
+    """Load the embedding model once safely under _model_lock and reuse it."""
+    with _model_lock:
+        return _load_sentence_transformer()
+
+
+get_embedding_model.cache_info = _load_sentence_transformer.cache_info
+get_embedding_model.cache_clear = _load_sentence_transformer.cache_clear
 
 
 def _get_db_path() -> Path:
@@ -46,72 +57,96 @@ def _get_db_path() -> Path:
 
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(str(_get_db_path()), timeout=5.0)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS embeddings (
-            id TEXT PRIMARY KEY,
-            document TEXT NOT NULL,
-            source TEXT NOT NULL,
-            filename TEXT NOT NULL,
-            file_type TEXT NOT NULL,
-            page INTEGER NOT NULL,
-            chunk_id INTEGER NOT NULL,
-            embedding BLOB NOT NULL
-        )
-    """)
-    return conn
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS embeddings (
+                id TEXT PRIMARY KEY,
+                document TEXT NOT NULL,
+                source TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                file_type TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                chunk_id INTEGER NOT NULL,
+                embedding BLOB NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS index_metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+        return conn
+    except Exception:
+        conn.close()
+        raise
+
+
+def _get_metadata(conn: sqlite3.Connection) -> Dict[str, str]:
+    rows = conn.execute("SELECT key, value FROM index_metadata").fetchall()
+    return {str(r[0]): str(r[1]) for r in rows}
 
 
 def _vector_count() -> int:
-    db_path = VECTOR_STORE_DIR / "vectors.sqlite3"
-    if not db_path.exists():
-        return 0
-    conn = _connect()
-    try:
-        row = conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()
-        return int(row[0]) if row else 0
-    finally:
-        conn.close()
+    with _store_lock:
+        db_path = VECTOR_STORE_DIR / "vectors.sqlite3"
+        if not db_path.exists():
+            return 0
+        conn = _connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            conn.close()
 
 
 def build_vector_index() -> Dict[str, Any]:
     """
-    Build or rebuild the vector index from knowledge-base documents.
+    Build or rebuild the vector index from knowledge-base documents under _store_lock.
+    Computes embeddings before clearing old rows so encoding failures do not wipe existing vectors.
     """
-    documents = build_documents()
     with _store_lock:
+        documents = build_documents()
+        if not documents:
+            conn = _connect()
+            try:
+                conn.execute("DELETE FROM embeddings")
+                conn.execute("DELETE FROM index_metadata")
+                conn.commit()
+            finally:
+                conn.close()
+            return {
+                "status": "error",
+                "message": "Knowledge base is empty.",
+                "documents": 0,
+                "chunks": 0,
+            }
+
+        model = get_embedding_model()
+        texts = [document["text"] for document in documents]
+        embeddings = np.asarray(
+            model.encode(texts, show_progress_bar=False),
+            dtype=np.float32,
+        )
+        embed_dim = int(embeddings.shape[1]) if embeddings.ndim == 2 and len(embeddings) > 0 else 0
+
+        rows = []
+        for index, document in enumerate(documents):
+            vec_bytes = np.asarray(embeddings[index], dtype=np.float32).tobytes()
+            rows.append((
+                f"{document['source']}::{index}",
+                document["text"],
+                str(document.get("source", "")),
+                str(document.get("filename", "")),
+                str(document.get("file_type", "TEXT")),
+                int(document.get("page") or 0),
+                int(document.get("chunk_id", index)),
+                vec_bytes,
+            ))
+
         conn = _connect()
         try:
             conn.execute("DELETE FROM embeddings")
-            if not documents:
-                conn.commit()
-                return {
-                    "status": "error",
-                    "message": "Knowledge base is empty.",
-                    "documents": 0,
-                    "chunks": 0,
-                }
-
-            model = get_embedding_model()
-            texts = [document["text"] for document in documents]
-            embeddings = np.asarray(
-                model.encode(texts, show_progress_bar=False),
-                dtype=np.float32,
-            )
-
-            rows = []
-            for index, document in enumerate(documents):
-                vec_bytes = np.asarray(embeddings[index], dtype=np.float32).tobytes()
-                rows.append((
-                    f"{document['source']}::{index}",
-                    document["text"],
-                    str(document.get("source", "")),
-                    str(document.get("filename", "")),
-                    str(document.get("file_type", "TEXT")),
-                    int(document.get("page") or 0),
-                    int(document.get("chunk_id", index)),
-                    vec_bytes,
-                ))
-
             conn.executemany(
                 """
                 INSERT INTO embeddings
@@ -119,6 +154,14 @@ def build_vector_index() -> Dict[str, Any]:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
+            )
+            conn.execute("DELETE FROM index_metadata")
+            conn.executemany(
+                "INSERT INTO index_metadata (key, value) VALUES (?, ?)",
+                [
+                    ("embedding_model", EMBEDDING_MODEL),
+                    ("embedding_dim", str(embed_dim)),
+                ],
             )
             conn.commit()
         finally:
@@ -144,15 +187,35 @@ def search_vector_store(
         return []
 
     cutoff = settings.kb_max_distance if max_distance is None else max_distance
-
-    if _vector_count() == 0:
-        build_res = build_vector_index()
-        if build_res.get("status") != "success":
-            return []
+    model = get_embedding_model()
+    query_vec = np.asarray(model.encode([query.strip()])[0], dtype=np.float32)
+    q_norm = float(np.linalg.norm(query_vec))
+    if q_norm > 0.0:
+        query_vec = query_vec / q_norm
+    expected_dim = int(query_vec.shape[0])
 
     with _store_lock:
+        if _vector_count() == 0:
+            build_res = build_vector_index()
+            if build_res.get("status") != "success":
+                return []
+
         conn = _connect()
         try:
+            meta = _get_metadata(conn)
+            stored_model = meta.get("embedding_model")
+            stored_dim = meta.get("embedding_dim")
+            needs_reindex = (
+                (stored_model is not None and stored_model != EMBEDDING_MODEL)
+                or (stored_dim is not None and int(stored_dim) != expected_dim)
+            )
+            if needs_reindex:
+                conn.close()
+                build_res = build_vector_index()
+                if build_res.get("status") != "success":
+                    return []
+                conn = _connect()
+
             rows = conn.execute(
                 "SELECT document, source, filename, file_type, page, chunk_id, embedding FROM embeddings"
             ).fetchall()
@@ -162,13 +225,26 @@ def search_vector_store(
     if not rows:
         return []
 
-    model = get_embedding_model()
-    query_vec = np.asarray(model.encode([query.strip()])[0], dtype=np.float32)
-    q_norm = float(np.linalg.norm(query_vec))
-    if q_norm > 0.0:
-        query_vec = query_vec / q_norm
+    vectors = [np.frombuffer(r[6], dtype=np.float32) for r in rows]
+    if any(v.shape[0] != expected_dim for v in vectors):
+        with _store_lock:
+            build_res = build_vector_index()
+            if build_res.get("status") != "success":
+                return []
+            conn = _connect()
+            try:
+                rows = conn.execute(
+                    "SELECT document, source, filename, file_type, page, chunk_id, embedding FROM embeddings"
+                ).fetchall()
+            finally:
+                conn.close()
+        if not rows:
+            return []
+        vectors = [np.frombuffer(r[6], dtype=np.float32) for r in rows]
+        if any(v.shape[0] != expected_dim for v in vectors):
+            return []
 
-    matrix = np.vstack([np.frombuffer(r[6], dtype=np.float32) for r in rows])
+    matrix = np.vstack(vectors)
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
     norms = np.where(norms > 0.0, norms, 1.0)
     normalized = matrix / norms
@@ -180,7 +256,7 @@ def search_vector_store(
     output: List[Dict[str, Any]] = []
     for idx in ranked_indices:
         distance = float(distances[idx])
-        if distance > cutoff:
+        if not np.isfinite(distance) or distance > cutoff:
             continue
         doc_text, source, filename, file_type, page, chunk_id, _ = rows[idx]
         output.append({
@@ -213,13 +289,7 @@ def startup_vector_index_check() -> Optional[threading.Thread]:
     Logs one clear line and returns the background Thread if started, else None.
     """
     kb_dir = document_loader.KNOWLEDGE_BASE_DIR
-    if not kb_dir.exists():
-        return None
-
-    doc_files = [
-        p for p in kb_dir.rglob("*")
-        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
-    ]
+    doc_files = iter_kb_documents(kb_dir)
     if not doc_files or _vector_count() > 0:
         return None
 

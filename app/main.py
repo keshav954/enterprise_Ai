@@ -1,24 +1,25 @@
 import logging
 import os
-import secrets
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config.settings import settings
+from app.config.settings import is_configured_gemini_key, settings
 from app.rag.rag_service import seed_sample_data
 from app.rag.vector_store import startup_vector_index_check
 from app.routes.analytics import router as analytics_router
 from app.routes.chat import router as chat_router
 from app.routes.knowledge_base import router as knowledge_base_router
 from app.routes.workflows import router as workflows_router
-from app.security.guard import verify_api_key
+from app.security.guard import is_admin_request, rate_limiter, verify_api_key
 from app.services.gemini_service import verify_configured_model_availability
 from app.tools.company_tools import TOOLS
 
@@ -50,8 +51,7 @@ else:
 logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-
-
+REQUEST_ID_REGEX = re.compile(r"^[A-Za-z0-9._-]{1,64}\Z")
 PLACEHOLDER_SUBSTRINGS = ["your_", "change", "example", "secret_api_key"]
 
 
@@ -65,8 +65,10 @@ def validate_startup_security(current_settings=None):
     """
     s = current_settings or settings
     env = s.env.strip().lower()
+    if env == "prod":
+        raise RuntimeError("Invalid ENV='prod'. Use ENV=production instead of 'prod'.")
     is_prod = env == "production"
-    valid_keys = s.api_keys
+    valid_keys = s.all_api_keys
 
     # Guard 1: Open access (no keys) must only be allowed when ENV is explicitly "development"
     if not valid_keys:
@@ -84,12 +86,8 @@ def validate_startup_security(current_settings=None):
         )
         return
 
-    # Check all configured API keys (and admin keys if provided)
+    # Check all configured API keys (including separately configured admin keys)
     all_keys = list(valid_keys)
-    if s.app_admin_keys:
-        for ak in s.admin_keys:
-            if ak not in all_keys:
-                all_keys.append(ak)
 
     for key in all_keys:
         stripped_key = key.strip()
@@ -135,11 +133,11 @@ async def lifespan(app: FastAPI):
     validate_startup_security()
 
     # Production guard: Refuse to run GEMINI_FAKE in production
-    is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").lower() in ("1", "true", "yes")
-    if settings.env.lower() == "production" and is_fake:
+    is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").strip().lower() in ("1", "true", "yes")
+    if settings.env.strip().lower() == "production" and is_fake:
         raise RuntimeError("GEMINI_FAKE test double is strictly forbidden when ENV=production.")
 
-    verify_configured_model_availability()
+    await run_in_threadpool(verify_configured_model_availability)
     seed_result = seed_sample_data()
     if seed_result.get("seeded"):
         logger.info(
@@ -161,7 +159,7 @@ async def lifespan(app: FastAPI):
     logger.info("Enterprise AI Employee API is shutting down.", extra={"request_id": "shutdown"})
 
 
-is_production = settings.env.lower() == "production"
+is_production = settings.env.strip().lower() == "production"
 
 app = FastAPI(
     title="Enterprise AI Employee API",
@@ -176,7 +174,8 @@ app = FastAPI(
 # --- Request-ID and Structured Logging Middleware --- #
 @app.middleware("http")
 async def request_id_and_logging_middleware(request: Request, call_next):
-    req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+    raw_req_id = (request.headers.get("X-Request-ID") or "").strip()
+    req_id = raw_req_id if REQUEST_ID_REGEX.fullmatch(raw_req_id) else uuid.uuid4().hex
     request.state.request_id = req_id
     start_time = time.time()
 
@@ -199,6 +198,7 @@ async def request_id_and_logging_middleware(request: Request, call_next):
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
                 "Referrer-Policy": "strict-origin-when-cross-origin",
+                "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
             },
         )
 
@@ -210,6 +210,8 @@ async def request_id_and_logging_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    if request.url.path.startswith("/static/") and "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "no-cache"
 
     # Safe structured access log - never log Authorization headers, keys, or message bodies
     logger.info(
@@ -225,9 +227,8 @@ async def request_id_and_logging_middleware(request: Request, call_next):
 
 # --- CORS Middleware Configuration --- #
 raw_origins = settings.allowed_origins.strip()
-if raw_origins:
-    origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
-else:
+origins = [o.strip() for o in raw_origins.split(",") if o.strip()] if raw_origins else []
+if not origins:
     origins = ["http://localhost:8000", "http://127.0.0.1:8000"]
 
 # Never combine "*" with allow_credentials=True
@@ -255,16 +256,16 @@ app.include_router(workflows_router, dependencies=[Depends(verify_api_key)])
 
 
 @app.get("/")
-def home(request: Request):
+async def home(request: Request):
     """
     Root endpoint: serves dashboard for browsers, requires auth for JSON API clients.
     """
-    accept = request.headers.get("accept", "")
+    accept = request.headers.get("accept", "").lower()
     if "text/html" in accept:
-        return FileResponse(str(STATIC_DIR / "index.html"))
+        return FileResponse(str(STATIC_DIR / "index.html"), headers={"Cache-Control": "no-cache"})
 
     # For API clients asking for JSON, verify auth
-    verify_api_key(request, request.headers.get("Authorization"))
+    await verify_api_key(request, request.headers.get("Authorization"))
 
     return {
         "status": "online",
@@ -279,41 +280,37 @@ def home(request: Request):
     }
 
 
-def _is_authenticated_caller(request: Request) -> bool:
-    """Return True if the request presents a valid Bearer token matching configured API keys."""
-    valid_keys = settings.api_keys
-    if not valid_keys:
-        return False
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
-        return False
-    provided_key = auth[7:].strip()
-    return any(secrets.compare_digest(provided_key, vk) for vk in valid_keys)
-
-
 @app.get("/health")
-def health_check(request: Request):
-    """Health check endpoint for Docker / load-balancer probes and monitoring (auth exempt).
-    Model name is only disclosed to authenticated callers.
-    """
-    has_real_key = bool(settings.gemini_api_key or os.getenv("GEMINI_API_KEY"))
-    is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").lower() in ("1", "true", "yes")
-    payload = {
+def health_check():
+    """Health check endpoint for Docker / load-balancer probes and monitoring (auth exempt)."""
+    has_real_key = is_configured_gemini_key(settings.gemini_api_key or os.getenv("GEMINI_API_KEY", ""))
+    is_fake = settings.gemini_fake or os.getenv("GEMINI_FAKE", "").strip().lower() in ("1", "true", "yes")
+    auth_required = bool(settings.all_api_keys)
+    return {
         "status": "healthy",
         "version": app.version,
         "gemini_configured": has_real_key,
         "gemini_fake": is_fake,
-        "auth_required": bool(settings.api_keys),
+        "auth_required": auth_required,
     }
-    if _is_authenticated_caller(request):
-        payload["model"] = settings.gemini_model
-    return payload
+
+
+@app.get("/auth/status", dependencies=[Depends(verify_api_key), Depends(rate_limiter)])
+def auth_status(request: Request):
+    """Return authenticated caller metadata (model, admin flag, runtime env) safely under auth + rate limiting."""
+    return {
+        "authenticated": True,
+        "is_admin": is_admin_request(request),
+        "model": settings.gemini_model,
+        "env": settings.env.strip().lower(),
+        "auth_required": bool(settings.all_api_keys),
+    }
 
 
 @app.get("/dashboard")
 def dashboard():
     """Serves static dashboard HTML (auth exempt, frontend prompts for API key)."""
-    return FileResponse(str(STATIC_DIR / "index.html"))
+    return FileResponse(str(STATIC_DIR / "index.html"), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/.well-known/security.txt", include_in_schema=False)

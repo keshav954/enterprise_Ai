@@ -1,9 +1,35 @@
-from app.tools.workspace_tools import SENSITIVE_FILES, get_workspace_dir
+from app.tools.workspace_tools import (
+    MAX_FILE_BYTES,
+    _is_hidden_rel_path,
+    get_workspace_dir,
+    is_sensitive_filename,
+)
+
+
+def _should_skip_workspace_path(path, ws, resolved_workspace) -> bool:
+    rel = path.relative_to(ws)
+    if (
+        _is_hidden_rel_path(rel)
+        or is_sensitive_filename(path.name)
+        or "venv" in rel.parts
+        or "__pycache__" in rel.parts
+    ):
+        return True
+    try:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(resolved_workspace):
+            return True
+        resolved_rel = resolved.relative_to(resolved_workspace)
+        if _is_hidden_rel_path(resolved_rel) or is_sensitive_filename(resolved.name):
+            return True
+    except Exception:
+        return True
+    return False
 
 
 def search_workspace_files(keyword: str):
     """
-    Searches for files and folders by name, skipping symlink escapes and sensitive files.
+    Searches for files and folders by name, skipping hidden dirs, symlink escapes, and sensitive files.
     """
     try:
         matches = []
@@ -11,16 +37,8 @@ def search_workspace_files(keyword: str):
         ws = get_workspace_dir()
         resolved_workspace = ws.resolve()
         for path in ws.rglob("*"):
-            if path.name.startswith(".") or "venv" in path.parts or "__pycache__" in path.parts:
+            if _should_skip_workspace_path(path, ws, resolved_workspace):
                 continue
-            if path.name in SENSITIVE_FILES:
-                continue
-            if path.is_symlink():
-                try:
-                    if not path.resolve().is_relative_to(resolved_workspace):
-                        continue
-                except Exception:
-                    continue
 
             if keyword in path.name.lower():
                 if path.is_dir():
@@ -37,23 +55,17 @@ def search_workspace_files(keyword: str):
 
 def search_text_in_workspace(text: str):
     """
-    Searches for text inside all workspace files, skipping symlink escapes and sensitive files.
+    Searches for text inside all workspace files, skipping hidden dirs, symlink escapes, and sensitive files.
     """
     try:
         matches = []
         ws = get_workspace_dir()
         resolved_workspace = ws.resolve()
         for path in ws.rglob("*"):
-            if not path.is_file() or path.name in SENSITIVE_FILES:
+            if not path.is_file() or _should_skip_workspace_path(path, ws, resolved_workspace):
                 continue
-            if path.name.startswith(".") or "venv" in path.parts or "__pycache__" in path.parts:
+            if path.stat().st_size > MAX_FILE_BYTES:
                 continue
-            if path.is_symlink():
-                try:
-                    if not path.resolve().is_relative_to(resolved_workspace):
-                        continue
-                except Exception:
-                    continue
 
             try:
                 with open(path, "r", encoding="utf-8", errors="ignore") as f:
@@ -81,16 +93,10 @@ def search_workspace_text(text: str):
         ws = get_workspace_dir()
         resolved_workspace = ws.resolve()
         for file in ws.rglob("*"):
-            if not file.is_file() or file.name in SENSITIVE_FILES:
+            if not file.is_file() or _should_skip_workspace_path(file, ws, resolved_workspace):
                 continue
-            if file.name.startswith(".") or "venv" in file.parts or "__pycache__" in file.parts:
+            if file.stat().st_size > MAX_FILE_BYTES:
                 continue
-            if file.is_symlink():
-                try:
-                    if not file.resolve().is_relative_to(resolved_workspace):
-                        continue
-                except Exception:
-                    continue
 
             try:
                 with open(file, "r", encoding="utf-8", errors="replace") as f:
@@ -117,16 +123,8 @@ def find_workspace_files(pattern: str):
         ws = get_workspace_dir()
         resolved_workspace = ws.resolve()
         for item in ws.rglob("*"):
-            if not item.is_file() or item.name in SENSITIVE_FILES:
+            if not item.is_file() or _should_skip_workspace_path(item, ws, resolved_workspace):
                 continue
-            if item.name.startswith(".") or "venv" in item.parts or "__pycache__" in item.parts:
-                continue
-            if item.is_symlink():
-                try:
-                    if not item.resolve().is_relative_to(resolved_workspace):
-                        continue
-                except Exception:
-                    continue
 
             if pattern.lower() in item.name.lower():
                 matches.append(str(item.relative_to(ws)))

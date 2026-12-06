@@ -67,7 +67,8 @@ def test_dependabot_and_ci_pip_audit_configured():
 
     ci_text = ci_yml.read_text(encoding="utf-8")
     assert "check_pip_audit.py" in ci_text or "pip-audit" in ci_text
-    assert "git diff --exit-code requirements.lock" in ci_text
+    assert "-r requirements.lock" in ci_text
+    assert "Verify requirements.lock matches requirements.txt pins" in ci_text
     assert "pip check" in ci_text
 
     df_text = dockerfile.read_text(encoding="utf-8")

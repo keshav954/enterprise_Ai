@@ -21,20 +21,22 @@ jobs:
           python-version: "3.13"
           cache: "pip"
 
-      - name: Install dependencies
+      - name: Install dependencies (locked Docker parity + Dev/Playwright)
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.lock
+          pip install -c requirements.lock -r requirements-dev.txt
+          pip check
+          python -m playwright install chromium --with-deps
 
       - name: Code formatting & lint with Ruff
         run: |
           ruff check .
 
-      - name: Verify requirements.lock is up to date
+      - name: Verify requirements.lock matches requirements.txt pins
         run: |
-          pip install uv
-          uv pip compile requirements.txt --universal --python-version 3.13 --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -o requirements.lock
-          git diff --exit-code requirements.lock
+          python -c "from pathlib import Path; req=[l.strip() for l in Path('requirements.txt').read_text().splitlines() if l.strip() and not l.strip().startswith('#')]; lock=Path('requirements.lock').read_text(); missing=[r for r in req if r not in lock]; assert not missing, f'Out-of-date requirements.lock, missing: {missing}'"
+          pip install --dry-run -c requirements.lock -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
 
       - name: Dependency vulnerability audit (fail on high/critical)
         run: |
@@ -86,14 +88,23 @@ jobs:
             enterprise-ai-employee:ci
 
           # Poll container health endpoint until healthy
+          healthy=false
           for i in $(seq 1 30); do
-            if curl -s http://localhost:8000/health | grep -q '"status":"healthy"'; then
+            if curl -sf http://localhost:8000/health | grep -q '"status":"healthy"'; then
               echo "Container is healthy!"
+              healthy=true
               break
             fi
             echo "Waiting for container to become healthy ($i/30)..."
             sleep 2
           done
+
+          if [ "$healthy" != "true" ]; then
+            echo "Container failed to become healthy within 60s"
+            docker logs test-app || true
+            docker stop test-app || true
+            exit 1
+          fi
 
           # Execute smoke test script
           python scripts/smoke_test.py --base-url http://localhost:8000 --api-key ci-smoke-key

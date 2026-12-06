@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi import Path as APIPath
 
 from app.models.chat_models import ChatRequest
-from app.security.guard import is_admin_request, rate_limiter, set_current_admin
+from app.security.guard import is_admin_request, rate_limiter, set_current_admin, verify_api_key
 from app.services.gemini_service import (
     clear_session,
     get_session_history,
@@ -16,7 +16,7 @@ from app.tools.workspace_tools import set_current_key_hash
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_api_key)])
 
 
 @router.post("/chat", dependencies=[Depends(rate_limiter)])
@@ -42,7 +42,7 @@ def chat(request: ChatRequest, req: Request):
         )
 
 
-@router.get("/tools")
+@router.get("/tools", dependencies=[Depends(rate_limiter)])
 def get_tools():
     return {
         "total_tools": len(TOOLS),
@@ -56,13 +56,13 @@ def get_tools():
     }
 
 
-@router.get("/sessions")
+@router.get("/sessions", dependencies=[Depends(rate_limiter)])
 def sessions(req: Request):
     key_hash = getattr(req.state, "key_hash", "")
     return list_sessions(key_hash=key_hash)
 
 
-@router.get("/chat/{session_id}/history")
+@router.get("/chat/{session_id}/history", dependencies=[Depends(rate_limiter)])
 def session_history(
     req: Request,
     session_id: str = APIPath(..., pattern=r"^[A-Za-z0-9_-]{8,64}$"),
@@ -77,7 +77,7 @@ def session_history(
     return res
 
 
-@router.delete("/chat/{session_id}")
+@router.delete("/chat/{session_id}", dependencies=[Depends(rate_limiter)])
 def delete_session(
     req: Request,
     session_id: str = APIPath(..., pattern=r"^[A-Za-z0-9_-]{8,64}$"),

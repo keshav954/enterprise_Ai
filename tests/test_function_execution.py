@@ -4,7 +4,8 @@ from app.services.gemini_service import MAX_TOOL_LOOPS, TOOL_MAP, execute_tool_c
 
 
 def test_tool_map_registration():
-    assert len(TOOL_MAP) == 38
+    assert len(TOOL_MAP) == 37
+    assert "approve_task_step" not in TOOL_MAP
     assert "get_company_info" in TOOL_MAP
     assert "count_workspace_files" in TOOL_MAP
     assert "list_python_files" in TOOL_MAP

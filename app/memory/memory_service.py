@@ -1,7 +1,9 @@
+import json
 import logging
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -47,17 +49,8 @@ def migrate_legacy_db_if_needed(target_path: Path):
         pass
 
 
-def get_connection() -> sqlite3.Connection:
-    """
-    Returns a new SQLite connection with busy timeout and WAL journal mode (with DELETE fallback).
-    """
-    try:
-        _current_db_path.parent.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        pass
-    conn = sqlite3.connect(str(_current_db_path), timeout=5.0, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000;")
+def _configure_journal_mode(conn: sqlite3.Connection) -> None:
+    """Configure WAL journal mode once at DB initialization (with DELETE fallback)."""
     try:
         conn.execute("PRAGMA journal_mode=WAL;")
     except sqlite3.OperationalError:
@@ -67,17 +60,32 @@ def get_connection() -> sqlite3.Connection:
             conn.execute("PRAGMA journal_mode=DELETE;")
         except Exception:
             pass
+
+
+def get_connection() -> sqlite3.Connection:
+    """
+    Returns a new SQLite connection with busy timeout configured.
+    Callers must close connections (e.g. via contextlib.closing).
+    """
+    try:
+        _current_db_path.parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    conn = sqlite3.connect(str(_current_db_path), timeout=5.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000;")
     return conn
 
 
 def init_db():
     """
-    Initializes sessions and messages tables with caller key_hash indexing.
+    Initializes sessions, messages, and workflows tables with caller key_hash indexing.
     Performs one-time migration from legacy path if needed.
     """
     migrate_legacy_db_if_needed(_current_db_path)
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn:
+        _configure_journal_mode(conn)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sessions (
                 session_id TEXT PRIMARY KEY,
@@ -113,6 +121,18 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_messages_key_hash ON messages(key_hash);
         """)
 
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS workflows (
+                task_id TEXT PRIMARY KEY,
+                key_hash TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_workflows_key_hash ON workflows(key_hash);
+        """)
+
         conn.commit()
 
 
@@ -125,23 +145,34 @@ except Exception as e:
 
 def save_message(session_id: str, role: str, text: str, key_hash: str = ""):
     """
-    Saves a message turn to SQLite persistent history with caller scoping.
+    Saves a message turn to SQLite persistent history with fail-closed caller scoping.
     """
-    with get_connection() as conn:
-        # Check or register session ownership
+    if not key_hash or not str(key_hash).strip():
+        raise ValueError("key_hash must be non-empty.")
+
+    with closing(get_connection()) as conn:
+        # Check or register session ownership atomically against concurrent inserts
         cursor = conn.execute("SELECT key_hash FROM sessions WHERE session_id = ?", (session_id,))
         row = cursor.fetchone()
         if row is None:
-            conn.execute(
-                "INSERT INTO sessions (session_id, key_hash) VALUES (?, ?)",
-                (session_id, key_hash)
-            )
-        elif key_hash and row["key_hash"] and row["key_hash"] != key_hash:
+            try:
+                conn.execute(
+                    "INSERT INTO sessions (session_id, key_hash) VALUES (?, ?)",
+                    (session_id, key_hash),
+                )
+            except sqlite3.IntegrityError:
+                row = conn.execute(
+                    "SELECT key_hash FROM sessions WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()
+                if row is not None and row["key_hash"] != key_hash:
+                    raise PermissionError("Cross-session access denied.")
+        elif row["key_hash"] != key_hash:
             raise PermissionError("Cross-session access denied.")
 
         conn.execute(
             "INSERT INTO messages (session_id, role, text, key_hash) VALUES (?, ?, ?, ?)",
-            (session_id, role, text, key_hash)
+            (session_id, role, text, key_hash),
         )
         conn.commit()
 
@@ -150,24 +181,23 @@ def session_exists(session_id: str) -> bool:
     """
     Checks if a session_id exists in the sessions table.
     """
-    with get_connection() as conn:
+    with closing(get_connection()) as conn:
         cursor = conn.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,))
         return cursor.fetchone() is not None
 
 
 def get_history(session_id: str, key_hash: str = "") -> Optional[List[Dict[str, Any]]]:
     """
-    Retrieves history for a given session.
-    If key_hash is provided, returns None if the session does not exist or belongs
-    to another caller (enforcing 404 on cross-session access).
-    If key_hash is empty, returns the list of messages (empty list if none).
+    Retrieves history for a given session. Fails closed when key_hash is empty or mismatched.
     """
-    with get_connection() as conn:
+    if not key_hash or not str(key_hash).strip():
+        return None
+
+    with closing(get_connection()) as conn:
         cursor = conn.execute("SELECT key_hash FROM sessions WHERE session_id = ?", (session_id,))
         row = cursor.fetchone()
-        if key_hash:
-            if row is None or (row["key_hash"] and row["key_hash"] != key_hash):
-                return None
+        if row is None or row["key_hash"] != key_hash:
+            return None
 
         cursor = conn.execute(
             "SELECT role, text FROM messages WHERE session_id = ? ORDER BY id ASC",
@@ -179,35 +209,77 @@ def get_history(session_id: str, key_hash: str = "") -> Optional[List[Dict[str, 
 
 def clear_history(session_id: str, key_hash: str = "") -> bool:
     """
-    Clears history for a session. Returns False if session does not exist or
-    belongs to a different caller.
+    Clears history for a session. Fails closed when key_hash is empty or mismatched.
     """
-    with get_connection() as conn:
+    if not key_hash or not str(key_hash).strip():
+        return False
+
+    with closing(get_connection()) as conn:
         cursor = conn.execute("SELECT key_hash FROM sessions WHERE session_id = ?", (session_id,))
         row = cursor.fetchone()
-        if key_hash:
-            if row is None or (row["key_hash"] and row["key_hash"] != key_hash):
-                return False
+        if row is None or row["key_hash"] != key_hash:
+            return False
 
-        cur_msg = conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-        cur_sess = conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
         conn.commit()
-        return (row is not None) or (cur_msg.rowcount > 0) or (cur_sess.rowcount > 0)
+        return True
 
 
 def get_stored_sessions(key_hash: str = "") -> List[str]:
     """
-    Returns distinct session IDs stored in SQLite, scoped to the caller's key_hash.
+    Returns distinct session IDs stored in SQLite, scoped strictly to caller's non-empty key_hash.
     """
-    with get_connection() as conn:
-        if key_hash:
-            cursor = conn.execute(
-                "SELECT session_id FROM sessions WHERE key_hash = ? ORDER BY created_at DESC",
-                (key_hash,)
-            )
-        else:
-            cursor = conn.execute(
-                "SELECT session_id FROM sessions ORDER BY created_at DESC"
-            )
+    if not key_hash or not str(key_hash).strip():
+        return []
+
+    with closing(get_connection()) as conn:
+        cursor = conn.execute(
+            "SELECT session_id FROM sessions WHERE key_hash = ? ORDER BY created_at DESC",
+            (key_hash,)
+        )
         rows = cursor.fetchall()
         return [row["session_id"] for row in rows]
+
+
+def save_workflow_record(record: Dict[str, Any]) -> None:
+    """Persist or update a workflow record in SQLite."""
+    task_id = str(record.get("task_id", "")).strip()
+    key_hash = str(record.get("key_hash", "")).strip()
+    if not task_id or not key_hash:
+        return
+    payload = json.dumps(record)
+    with closing(get_connection()) as conn:
+        conn.execute(
+            """
+            INSERT INTO workflows (task_id, key_hash, payload, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(task_id) DO UPDATE SET
+                payload = excluded.payload,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (task_id, key_hash, payload),
+        )
+        conn.commit()
+
+
+def load_workflow_records() -> Dict[str, Dict[str, Any]]:
+    """Load all persisted workflow records in deterministic creation order."""
+    with closing(get_connection()) as conn:
+        rows = conn.execute(
+            "SELECT task_id, payload FROM workflows ORDER BY rowid ASC"
+        ).fetchall()
+    loaded: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        try:
+            loaded[row["task_id"]] = json.loads(row["payload"])
+        except Exception:
+            continue
+    return loaded
+
+
+def delete_all_workflows() -> None:
+    """Delete all persisted workflows (used cleanly by tests)."""
+    with closing(get_connection()) as conn:
+        conn.execute("DELETE FROM workflows")
+        conn.commit()

@@ -1,14 +1,27 @@
 import logging
 from typing import List
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
+_warned_legacy_tokens: set[str] = set()
 
 # Single source of truth for default LLM model and fallback chain
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_GEMINI_FALLBACK_MODELS = "gemini-3.5-flash-lite"
+_GEMINI_PLACEHOLDER_PREFIXES = ("your_", "replace_", "put_your_", "example")
+
+
+def is_configured_gemini_key(api_key: str) -> bool:
+    """Return True only if api_key is non-empty and not an example placeholder."""
+    cleaned = (api_key or "").strip()
+    if not cleaned:
+        return False
+    lowered = cleaned.lower()
+    if lowered in {"your_gemini_api_key_here", "your-api-key", "changeme", "none", "null"}:
+        return False
+    return not any(lowered.startswith(prefix) for prefix in _GEMINI_PLACEHOLDER_PREFIXES)
 
 
 class Settings(BaseSettings):
@@ -57,15 +70,72 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @field_validator("gemini_model", mode="before")
+    @classmethod
+    def _clean_gemini_model(cls, v):
+        if v is None or not str(v).strip():
+            return DEFAULT_GEMINI_MODEL
+        return str(v).strip()
+
+    @field_validator("env", mode="before")
+    @classmethod
+    def _clean_env(cls, v):
+        if v is None or not str(v).strip():
+            return "development"
+        return str(v).strip()
+
+    @field_validator("memory_db_path", mode="before")
+    @classmethod
+    def _clean_memory_db_path(cls, v):
+        if v is None or not str(v).strip():
+            return "data/memory.db"
+        return str(v).strip()
+
+    @field_validator("allowed_origins", mode="before")
+    @classmethod
+    def _clean_allowed_origins(cls, v):
+        if v is None:
+            return ""
+        return str(v).strip()
+
+    @field_validator("gemini_fake", "debug", "seed_sample_data", mode="before")
+    @classmethod
+    def _blank_bool_default(cls, v, info):
+        if isinstance(v, str) and not v.strip():
+            return cls.model_fields[info.field_name].default
+        return v
+
+    @field_validator("max_sessions", "port", "rate_limit_per_min", "rate_limit_heavy_per_min", "max_message_chars", mode="before")
+    @classmethod
+    def _blank_int_default(cls, v, info):
+        if isinstance(v, str) and not v.strip():
+            return cls.model_fields[info.field_name].default
+        return v
+
+    @field_validator("kb_max_distance", mode="before")
+    @classmethod
+    def _blank_float_default(cls, v):
+        if isinstance(v, str) and not v.strip():
+            return 0.85
+        return v
+
+    @field_validator("max_message_chars")
+    @classmethod
+    def _clamp_max_message_chars(cls, v: int) -> int:
+        return max(1, int(v))
+
     @property
     def api_keys(self) -> List[str]:
         """Returns parsed list of valid API keys from APP_API_KEY or legacy API_AUTH_TOKEN."""
-        if self.api_auth_token and not self.app_api_key:
+        app_key = (self.app_api_key or "").strip()
+        legacy_key = (self.api_auth_token or "").strip()
+        if legacy_key and not app_key and legacy_key not in _warned_legacy_tokens:
+            _warned_legacy_tokens.add(legacy_key)
             logger.warning(
                 "DEPRECATION WARNING: 'API_AUTH_TOKEN' is deprecated and will be removed in a future release. "
                 "Please migrate to 'APP_API_KEY'."
             )
-        raw = (self.app_api_key or self.api_auth_token).strip()
+        raw = app_key or legacy_key
         if not raw:
             return []
         return [k.strip() for k in raw.split(",") if k.strip()]
@@ -80,6 +150,15 @@ class Settings(BaseSettings):
         if keys:
             return [keys[0]]
         return []
+
+    @property
+    def all_api_keys(self) -> List[str]:
+        """Returns deduplicated list of all accepted API keys (api_keys + admin_keys)."""
+        combined = list(self.api_keys)
+        for ak in self.admin_keys:
+            if ak not in combined:
+                combined.append(ak)
+        return combined
 
     @property
     def fallback_models(self) -> List[str]:
@@ -100,8 +179,17 @@ class Settings(BaseSettings):
 
     @property
     def effective_rate_limit(self) -> int:
-        """Returns configured requests per minute limit."""
-        return self.rate_limit_per_min or 30
+        """Returns configured requests per minute limit (0 disables rate limiting)."""
+        if self.rate_limit_per_min is None:
+            return 30
+        return max(0, int(self.rate_limit_per_min))
+
+    @property
+    def effective_heavy_rate_limit(self) -> int:
+        """Returns configured heavy requests per minute limit (0 disables heavy limit)."""
+        if self.rate_limit_heavy_per_min is None:
+            return 5
+        return max(0, int(self.rate_limit_heavy_per_min))
 
 
 settings = Settings()

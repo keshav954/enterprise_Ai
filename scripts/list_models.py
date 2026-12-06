@@ -1,25 +1,29 @@
 import os
+import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 from google import genai
 
-print("Step 1")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.config.settings import is_configured_gemini_key, settings  # noqa: E402
 
 load_dotenv()
 
-api_key = os.getenv("GEMINI_API_KEY")
-print("API Loaded:", api_key is not None)
+api_key = settings.gemini_api_key or os.getenv("GEMINI_API_KEY", "")
+if not is_configured_gemini_key(api_key):
+    print("ERROR: GEMINI_API_KEY is missing or still set to a placeholder in .env.", file=sys.stderr)
+    sys.exit(1)
 
+print("API Loaded: True")
 client = genai.Client(api_key=api_key)
-
-print("Step 2")
 
 try:
     for model in client.models.list():
         print(model.name)
 except Exception as e:
-    print("ERROR:")
-    print(type(e).__name__)
-    print(e)
-
-print("Finished")
+    print(f"ERROR ({type(e).__name__}): {e}", file=sys.stderr)
+    sys.exit(1)

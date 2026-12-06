@@ -39,8 +39,14 @@ app/memory/memory.db
 data/memory.db*
 data/backups/
 
-# Vector store runtime data
+# Vector store runtime data & ML artifacts
 data/chroma/
+data/vectors/
+data/models/
+
+# Archives & editor swap files
+*.zip
+*.swp
 
 # Test artifacts and coverage
 .coverage
@@ -48,9 +54,9 @@ htmlcov/
 .pytest_cache/
 .ruff_cache/
 
-# Generated reports & charts from test runs
-reports/report_*.md
-reports/charts/*.html
+# Generated reports & charts from test runs (tenant subfolders included)
+reports/*
+!reports/.gitkeep
 
 # User/seeded documents in knowledge base (empty by default; samples live in samples/knowledge_base/)
 knowledge_base/*

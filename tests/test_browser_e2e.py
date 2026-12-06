@@ -8,9 +8,11 @@ Tests:
 5. Library screen loads and calls GET /knowledge-base/documents.
 """
 import json
+import os
 import socket
 import threading
 import time
+import urllib.request
 
 import pytest
 
@@ -30,15 +32,44 @@ def get_free_port():
 @pytest.fixture(scope="module")
 def live_server_url():
     import uvicorn
+
+    from app.config.settings import settings
+
+    prev_fake = settings.gemini_fake
+    prev_env_fake = os.environ.get("GEMINI_FAKE")
+    settings.gemini_fake = True
+    os.environ["GEMINI_FAKE"] = "1"
+
     port = get_free_port()
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
     server = uvicorn.Server(config)
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
-    time.sleep(1.5)
+
     url = f"http://127.0.0.1:{port}"
-    yield url
-    server.should_exit = True
+    deadline = time.time() + 15.0
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"{url}/health", timeout=1) as resp:
+                if resp.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.1)
+    else:
+        server.should_exit = True
+        t.join(timeout=5)
+        raise RuntimeError(f"Live test server failed to listen on {url} within 15s")
+
+    try:
+        yield url
+    finally:
+        server.should_exit = True
+        t.join(timeout=5)
+        settings.gemini_fake = prev_fake
+        if prev_env_fake is None:
+            os.environ.pop("GEMINI_FAKE", None)
+        else:
+            os.environ["GEMINI_FAKE"] = prev_env_fake
 
 
 @pytest.fixture(scope="module")
@@ -76,16 +107,26 @@ def test_dashboard_static_html_and_dompurify(browser_context, tmp_path):
     api_key_modal = page.locator("#api-key-prompt-modal")
     assert api_key_modal.count() > 0
 
-    # Inject XSS payload via DOMPurify in the page context to test sanitization
+    # Inject XSS payload via DOMPurify + verify fail-closed escapeHtml when DOMPurify is absent
     sanitized_output = page.evaluate("""() => {
         const payload = '<img src=x onerror="alert(1)"><b>Safe Bold</b>';
         return window.DOMPurify ? window.DOMPurify.sanitize(payload) : 'DOMPurify_missing';
     }""")
+    fail_closed_html = page.evaluate("""() => {
+        const saved = window.DOMPurify;
+        window.DOMPurify = undefined;
+        try {
+            return window.AppUI.sanitizeAndRenderMarkdown('<img src=x onerror=alert(1)>hello');
+        } finally {
+            window.DOMPurify = saved;
+        }
+    }""")
 
-    # Verify onerror attribute is completely stripped by DOMPurify
+    # Verify onerror attribute is completely stripped by DOMPurify & fail-closed escapes raw HTML
     assert 'onerror="alert(1)"' not in sanitized_output
     assert "onerror" not in sanitized_output
     assert "<b>Safe Bold</b>" in sanitized_output
+    assert "<img" not in fail_closed_html and "&lt;" in fail_closed_html
     assert len(alert_triggered) == 0, "XSS execution detected!"
 
     page.close()
@@ -97,7 +138,11 @@ def test_screen_1_home_loads_and_calls_endpoints(browser_context, live_server_ur
     """
     page = browser_context.new_page()
     calls = []
+    failed_http = []
+    page_errors = []
     page.on("request", lambda req: calls.append(req.url))
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on("response", lambda resp: failed_http.append((resp.status, resp.url)) if resp.status >= 400 and resp.url.startswith(live_server_url) else None)
 
     page.goto(f"{live_server_url}/dashboard")
     page.wait_for_selector(".tile-hero", timeout=8000)
@@ -119,7 +164,66 @@ def test_screen_1_home_loads_and_calls_endpoints(browser_context, live_server_ur
     assert "/knowledge-base/stats" in call_str
     assert "/workflows/tasks" in call_str
     assert "/sessions" in call_str
+    assert failed_http == []
+    assert page_errors == []
 
+    page.close()
+
+
+def test_markdown_rendering_and_home_workflow_counts(browser_context, live_server_url):
+    """Home displays real workflow counts/pending alerts and Markdown tables/headings render cleanly."""
+    page = browser_context.new_page()
+
+    # Pre-create 1 workflow in awaiting_approval state
+    plan_res = page.request.post(
+        f"{live_server_url}/workflows/plan",
+        data=json.dumps({"goal": "Review quarterly financial ledger"}),
+        headers={"Content-Type": "application/json"},
+    )
+    task_id = plan_res.json()["task_id"]
+    page.request.post(
+        f"{live_server_url}/workflows/tasks/{task_id}/approval-request",
+        data=json.dumps({"action_description": "Publish Q4 ledger summary"}),
+        headers={"Content-Type": "application/json"},
+    )
+
+    page.goto(f"{live_server_url}/dashboard")
+    page.wait_for_selector("#home-usage-workflows", timeout=8000)
+    page.wait_for_function(
+        "() => document.getElementById('home-approval-badge') && Number(document.getElementById('home-approval-badge').textContent) >= 1",
+        timeout=8000,
+    )
+
+    tasks_list = page.request.get(f"{live_server_url}/workflows/tasks").json()["tasks"]
+    assert int(page.locator("#home-usage-workflows").inner_text()) == len(tasks_list)
+    assert page.locator("#home-preview-task-id").inner_text() == f"#{task_id}"
+
+    # Verify local marked + table CSS + empty session Resume & Delete Session button
+    page.locator("#tab-assistant").click()
+    assert page.evaluate("() => Boolean(window.marked && typeof window.marked.parse === 'function')")
+    rendered_html = page.evaluate("""() => {
+        const md = "## Summary\\n\\nPolicy term [1] applies [2].\\n\\n| Metric | Value |\\n|---|---|\\n| Revenue | 100 |\\n\\n```python\\narr = [0, 1]\\nprint(arr[0])\\n```";
+        const html = window.AppUI.sanitizeAndRenderMarkdown(md);
+        document.getElementById('assistant-result-body').innerHTML = html;
+        return html;
+    }""")
+    assert "<h" in rendered_html
+    assert "<table>" in rendered_html
+    assert "<pre><code" in rendered_html
+    assert page.locator("#assistant-result-body .citation-marker").count() == 2
+    assert page.locator("#assistant-result-body pre code .citation-marker").count() == 0
+    assert page.evaluate(
+        "() => getComputedStyle(document.querySelector('#assistant-result-body table')).borderCollapse"
+    ) == "collapse"
+
+    # Delete Session button confirms with user before calling DELETE /chat/{session_id}
+    page.locator("#assistant-followup-input").fill("Session delete test prompt")
+    with page.expect_response(lambda res: "/chat" in res.url and res.request.method == "POST" and res.status == 200, timeout=10000):
+        page.locator("#btn-assistant-send").click()
+    page.wait_for_selector(".plan-step-item", timeout=8000)
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_response(lambda res: "/chat/" in res.url and res.request.method == "DELETE" and res.status == 200, timeout=8000):
+        page.locator("#btn-assistant-delete-session").click()
     page.close()
 
 
@@ -129,7 +233,7 @@ def test_screen_2_assistant_loads_and_calls_chat(browser_context, live_server_ur
     """
     page = browser_context.new_page()
     page.goto(f"{live_server_url}/dashboard")
-    time.sleep(1)
+    page.wait_for_selector(".tile-hero", timeout=8000)
 
     # Switch to Assistant tab
     page.locator("#tab-assistant").click()
@@ -150,19 +254,20 @@ def test_screen_2_assistant_loads_and_calls_chat(browser_context, live_server_ur
 
 def test_screen_3_approvals_loads_and_calls_workflows(browser_context, live_server_url):
     """
-    Screen 3 (Approvals): Switches to approvals, verifies filter pills, and calls /workflows/tasks.
+    Screen 3 (Approvals): Switches to approvals, verifies filter pills, status classification, and actions.
     """
     page = browser_context.new_page()
 
-    # Pre-create a workflow plan so approvals screen has items
-    page.request.post(
+    # Pre-create a workflow plan (unapproved in_progress) so approvals screen has items
+    plan_res = page.request.post(
         f"{live_server_url}/workflows/plan",
         data=json.dumps({"goal": "Deploy automated infrastructure updates"}),
         headers={"Content-Type": "application/json"}
     )
+    created_tid = plan_res.json()["task_id"]
 
     page.goto(f"{live_server_url}/dashboard")
-    time.sleep(1)
+    page.wait_for_selector(".tile-hero", timeout=8000)
 
     # Switch to Approvals tab
     with page.expect_response(lambda res: "/workflows/tasks" in res.url and res.status == 200, timeout=8000):
@@ -171,18 +276,44 @@ def test_screen_3_approvals_loads_and_calls_workflows(browser_context, live_serv
     page.wait_for_selector(".approval-list-item", timeout=8000)
     assert "active" in (page.locator("#screen-approvals").get_attribute("class") or "")
     assert page.locator(".filter-pill").count() == 4
+    assert int(page.locator("#count-pending").inner_text()) >= 1
     assert page.locator("#detail-task-goal").inner_text() != ""
+    # Wait until detail steps & audit logs actually render from /workflows/tasks/{id} details payload
+    page.wait_for_function(
+        "() => !document.getElementById('detail-steps-tbody').innerText.includes('No steps declared')",
+        timeout=8000,
+    )
+    assert page.locator("#detail-steps-tbody tr").count() >= 1
+    assert "No audit entries recorded yet" not in page.locator("#detail-audit-list").inner_text()
+    assert page.locator("#detail-steps-table thead th").last.inner_text() == "Gate"
+
+    # Approving disables Approve button while keeping status in Approved filter
+    page.evaluate(f"() => window.ApprovalsController.selectTask('{created_tid}')")
+    with page.expect_response(lambda res: f"/{created_tid}/approve" in res.url and res.status == 200, timeout=8000):
+        page.locator("#btn-detail-approve").click()
+    page.wait_for_function(
+        "() => document.getElementById('btn-detail-approve').disabled === true && document.getElementById('detail-status-tag').innerText === 'APPROVED'",
+        timeout=5000,
+    )
+
+    # Reject disables action buttons
+    with page.expect_response(lambda res: "/approve" in res.url and res.status == 200, timeout=8000):
+        page.locator("#btn-detail-reject").click()
+    page.wait_for_function(
+        "() => document.getElementById('btn-detail-approve').disabled === true && document.getElementById('btn-detail-reject').disabled === true",
+        timeout=5000,
+    )
 
     page.close()
 
 
 def test_screen_4_library_loads_and_calls_knowledge_base(browser_context, live_server_url):
     """
-    Screen 4 (Library): Switches to library, verifies stats & document table, and calls /knowledge-base/documents.
+    Screen 4 (Library): Switches to library, verifies stats, access card visibility, & document table.
     """
     page = browser_context.new_page()
     page.goto(f"{live_server_url}/dashboard")
-    time.sleep(1)
+    page.wait_for_selector(".tile-hero", timeout=8000)
 
     # Switch to Library tab
     with page.expect_response(lambda res: "/knowledge-base/documents" in res.url and res.status == 200, timeout=8000):
@@ -191,6 +322,7 @@ def test_screen_4_library_loads_and_calls_knowledge_base(browser_context, live_s
     page.wait_for_selector("#lib-empty-state", timeout=8000)
     assert "active" in (page.locator("#screen-library").get_attribute("class") or "")
     assert "Your library is empty" in page.locator("#lib-empty-state").inner_text()
+    assert page.locator("#lib-stat-admin-card").is_visible()
     assert page.locator("#btn-lib-empty-upload").is_visible()
     assert page.locator("#btn-lib-rebuild").is_visible()
 
@@ -198,15 +330,31 @@ def test_screen_4_library_loads_and_calls_knowledge_base(browser_context, live_s
 
 
 def test_dashboard_prompts_for_api_key_on_first_load(browser_context, live_server_url, monkeypatch):
-    """When APP_API_KEY is configured, dashboard must prompt for the key on first load."""
+    """When APP_API_KEY is configured, dashboard must prompt for and validate the key on first load."""
     from app.config.settings import settings
 
-    monkeypatch.setattr(settings, "app_api_key", "test-first-run-key-1234567890123456")
+    valid_key = "test-first-run-key-1234567890123456"
+    monkeypatch.setattr(settings, "app_api_key", valid_key)
     page = browser_context.new_page()
     page.goto(f"{live_server_url}/dashboard")
 
     modal = page.locator("#api-key-prompt-modal")
     modal.wait_for(state="visible", timeout=8000)
     assert "hidden" not in (modal.get_attribute("class") or "")
+    assert "hidden" in (page.locator("#btn-cancel-api-key").get_attribute("class") or "")
+
+    # Invalid key stays on modal and displays inline error
+    page.locator("#prompt-api-key-input").fill("wrong-key")
+    page.locator("#btn-save-prompt-key").click()
+    err_box = page.locator("#modal-api-key-error")
+    err_box.wait_for(state="visible", timeout=5000)
+    assert "Invalid API key" in err_box.inner_text()
+    assert "hidden" not in (modal.get_attribute("class") or "")
+
+    # Valid key verifies against /auth/status, closes modal, and loads tools count
+    page.locator("#prompt-api-key-input").fill(valid_key)
+    with page.expect_response(lambda res: "/auth/status" in res.url and res.status == 200, timeout=8000):
+        page.locator("#btn-save-prompt-key").click()
+    modal.wait_for(state="hidden", timeout=5000)
 
     page.close()

@@ -82,7 +82,15 @@ def test_upload_document_invalid_extension():
     assert "Unsupported file type" in res.json()["detail"]
 
 
-def test_upload_document_valid():
+def test_upload_document_valid(monkeypatch):
+    from unittest.mock import MagicMock
+
+    import numpy as np
+
+    mock_model = MagicMock()
+    mock_model.encode.side_effect = lambda texts, **kw: np.ones((len(texts), 384), dtype=np.float32)
+    monkeypatch.setattr("app.rag.vector_store.get_embedding_model", lambda: mock_model)
+
     test_filename = "test_policy_doc.md"
     test_file_path = document_loader.KNOWLEDGE_BASE_DIR / test_filename
     if test_file_path.exists():

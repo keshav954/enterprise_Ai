@@ -47,8 +47,8 @@ def test_create_data_chart():
     assert "Successfully generated" in res
     assert "reports/charts/" in res
 
-    # Check chart file on disk
-    charts = list(data_tools.CHARTS_DIR.glob("*.html"))
+    # Check chart file on disk (tenant-scoped directory)
+    charts = list(data_tools.get_charts_dir().glob("*.html"))
     assert len(charts) > 0
 
 
@@ -58,7 +58,7 @@ def test_generate_analysis_report():
     res = generate_analysis_report("monthly_sales.csv", title, findings)
     assert "Report successfully generated" in res
 
-    report_file = data_tools.REPORTS_DIR / "report_q4_restocking_strategy.md"
+    report_file = data_tools.get_reports_dir() / "report_q4_restocking_strategy.md"
     assert report_file.exists()
     content = report_file.read_text(encoding="utf-8")
     assert "Cloud Sync Agent" in content

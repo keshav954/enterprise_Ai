@@ -7,15 +7,17 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
-DEFAULT_DB_PATH = DATA_DIR / "memory.db"
+DEFAULT_DB_PATH = Path(os.getenv("MEMORY_DB_PATH", "") or (DATA_DIR / "memory.db"))
 DEFAULT_VECTORS_DIR = DATA_DIR / "vectors"
 DEFAULT_BACKUP_DIR = DATA_DIR / "backups"
 
@@ -30,16 +32,13 @@ def backup_sqlite(source_path: Path, dest_dir: Path, timestamp: str) -> Path | N
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"[INFO] Backing up SQLite DB: {source_path} -> {dest_file}")
-    source_conn = sqlite3.connect(f"file:{source_path}?mode=ro", uri=True)
-    dest_conn = sqlite3.connect(dest_file)
-    try:
-        with dest_conn:
-            source_conn.backup(dest_conn)
-        print(f"[SUCCESS] SQLite backup created ({dest_file.stat().st_size} bytes)")
-        return dest_file
-    finally:
-        source_conn.close()
-        dest_conn.close()
+    source_uri = f"{source_path.resolve().as_uri()}?mode=ro"
+    with closing(sqlite3.connect(source_uri, uri=True)) as source_conn:
+        with closing(sqlite3.connect(dest_file)) as dest_conn:
+            with dest_conn:
+                source_conn.backup(dest_conn)
+            print(f"[SUCCESS] SQLite backup created ({dest_file.stat().st_size} bytes)")
+            return dest_file
 
 
 def backup_vectors(source_dir: Path, dest_dir: Path, timestamp: str) -> Path | None:

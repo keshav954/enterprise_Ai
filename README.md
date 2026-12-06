@@ -1,14 +1,14 @@
 # Enterprise AI Employee: Multidomain Agentic AI Platform
 
-[![CI Pipeline](https://github.com/keshav-sudo/Enterprise-AI-Employee/actions/workflows/ci.yml/badge.svg)](https://github.com/keshav-sudo/Enterprise-AI-Employee/actions/workflows/ci.yml)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg?logo=fastapi)](https://fastapi.tiangolo.com)
+[![CI Pipeline](https://github.com/keshav954/enterprise_Ai/actions/workflows/ci.yml/badge.svg)](https://github.com/keshav954/enterprise_Ai/actions/workflows/ci.yml)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.165+-009688.svg?logo=fastapi)](https://fastapi.tiangolo.com)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13+-3776AB.svg?logo=python)](https://python.org)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg?logo=docker)](https://docker.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 
 A production-ready, multidomain agentic AI platform that serves as a general-purpose **AI Employee**. Equipped with **RAG semantic intelligence**, **persistent SQLite memory**, **deterministic data analytics**, and a **human-in-the-loop workflow engine**, it executes knowledge work reliably across business, education, HR, and software engineering domains.
 
-👉 **[Customer User Guide](USER_GUIDE.md)** • **[Production Deployment](infra/DEPLOY.md)** • **[Security Audit](AUDIT.md)**
+👉 **[Customer User Guide](USER_GUIDE.md)** • **[Production Deployment](infra/DEPLOY.md)**
 
 ---
 
@@ -16,7 +16,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                       CYBER EMERALD WEB DASHBOARD                           │
+│                       ENTERPRISE WEB DASHBOARD                              │
 │     Universal Chat  •  Knowledge Base RAG  •  Workflows  •  Reports & Data   │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        │
@@ -59,11 +59,11 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 - **Conflict Prevention on Uploads:** Uploading duplicate files requires an explicit `?overwrite=true` query parameter, otherwise returning `409 Conflict`.
 - **Caller Session Isolation:** Every chat session is scoped to the sha256 hash of the caller's API key in SQLite and memory. `/sessions` lists only the caller's sessions; cross-session read or deletion attempts return `404 Not Found`.
 - **Tiered Rate Limiting:** Sliding-window rate limiters per API key returning HTTP `429 Too Many Requests` with dynamic `Retry-After` header:
-  - Standard routes (`RATE_LIMIT_PER_MIN`, default 60): chat, analytics profiling, task workflows.
+  - Standard routes (`RATE_LIMIT_PER_MIN`, default 30): chat, analytics profiling, task workflows.
   - Resource-intensive routes (`RATE_LIMIT_HEAVY_PER_MIN`, default 5): document uploads, vector rebuilds, project test runs.
 - **Restricted Test Subprocess:** `run_project_tests` strictly accepts relative paths resolving inside `<project>/tests/`, rejecting CLI flag injection (`-*`), absolute paths, and traversal segments. Output is capped at 8,000 characters with a strict 60-second execution timeout.
 - **CORS Hardening (`ALLOWED_ORIGINS`):** Origins configured via comma-separated list. Wildcard `*` is strictly forbidden from combining with `allow_credentials=True`.
-- **Subresource Integrity (SRI) & XSS Protection:** Web dashboard uses DOMPurify sanitization and enforces SRI sha384 hashes with `crossorigin="anonymous"` on all CDN assets.
+- **XSS Protection & Vendored Static Assets:** Web dashboard bundles both `DOMPurify` and `marked` locally in `app/static/vendor/` for offline XSS sanitization and strict escaping.
 - **Request-ID Tracing & Safe Structured Logging:** Middleware assigns a unique `X-Request-ID` to every request. Unhandled exceptions are logged with full stack traces on the server while returning generic sanitized messages (`Internal Server Error. Request ID: ...`) to clients. Sensitive keys and message bodies are never logged.
 - **Vulnerability Disclosure (`SECURITY_CONTACT`):** Set `SECURITY_CONTACT` (e.g., `mailto:security@yourcompany.com`) to serve RFC 9116 `/.well-known/security.txt`. When unset, the endpoint returns `404 Not Found`.
 
@@ -75,12 +75,12 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 | **Workspace Sandboxing** | ContextVar-scoped folder isolation (`workspace/<hash[:16]>/`) | All file, code, and search tools |
 | **Abuse Mitigation** | Dual-tier sliding window rate limits (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_HEAVY_PER_MIN`) | Per API key hash |
 | **Execution Sandbox** | Whitelisted pytest paths inside `tests/`, flag denial, 60s timeout | Developer test runner |
-| **Web & Client** | DOMPurify HTML sanitization, SRI CDN integrity, CORS lockdown | Browser dashboard |
+| **Web & Client** | Vendored DOMPurify HTML sanitization, strict fail-closed escaping, CORS lockdown | Browser dashboard |
 
 ### 5. Reliability, Startup Performance & Tool Safety
 - **Lazy Initialization:** App starts in milliseconds even without a `GEMINI_API_KEY` configured. `GET /health` reports `gemini_configured=false`; `/chat` returns HTTP 503 Service Unavailable with a clear resolution message.
 - **Fast Startup (Lazy Embedding & PyTorch):** `sentence_transformers` imports are lazy-loaded on first vector query, reducing `app.main` import time from >14s to <1s.
-- **Single-Worker Thread Concurrency:** Server runs with `--workers 1 --threads 4`. Single-process execution prevents SQLite write lock contention, while in-memory session handles are synchronized using threading locks.
+- **Single-Worker ASGI Concurrency:** Server runs with a single Uvicorn worker (`--workers 1`). Single-process execution prevents SQLite write lock contention, while in-memory session handles and rate limits are synchronized using threading locks.
 - **Persistent SQLite with WAL Mode:** `MEMORY_DB_PATH` defaults to `data/memory.db` (persistent Docker volume). Configured with `PRAGMA journal_mode=WAL` and `PRAGMA busy_timeout=5000` with automatic one-time migration from legacy paths.
 - **Tool Safety Caps & Traversal Guards:** File reads/writes capped at 1 MB. Tool output returned to the LLM truncated to 20,000 characters. All workspace, search, and code tools strictly reject absolute paths, traversal (`..`), and symlink escapes.
 - **Offline Test Double (`GEMINI_FAKE=1`):** Scriptable test double for zero-latency, quota-free CI and integration testing. Strictly forbidden in production (`ENV=production` refuses to start if `GEMINI_FAKE=1`).
@@ -88,7 +88,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 
 ---
 
-## 🛠️ Complete 38-Tool Registry
+## 🛠️ Complete 37-Tool Registry
 
 | Suite | Count | Tools |
 |---|---|---|
@@ -99,7 +99,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 | **Code Intelligence** | 4 | `read_multiple_workspace_files`, `read_workspace_lines`, `replace_text_in_file`, `list_python_files` |
 | **Knowledge Base (RAG)** | 3 | `search_knowledge_base`, `rebuild_knowledge_base`, `compare_documents` |
 | **AI Data Analyst** | 5 | `analyze_csv_file`, `analyze_excel_file`, `calculate_data_summary`, `create_data_chart`, `generate_analysis_report` |
-| **Workflow & Verification** | 7 | `create_task_plan`, `get_task_status`, `request_task_approval`, `approve_task_step`, `verify_task_result`, `run_project_tests`, `summarize_test_failures` |
+| **Workflow & Verification** | 6 | `create_task_plan`, `get_task_status`, `request_task_approval`, `verify_task_result`, `run_project_tests`, `summarize_test_failures` |
 
 ---
 
@@ -113,10 +113,16 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 
 ```bash
 # Clone the repository
-git clone https://github.com/keshav-sudo/Enterprise-AI-Employee.git
-cd Enterprise-AI-Employee
+git clone https://github.com/keshav954/enterprise_Ai.git
+cd enterprise_Ai
 
-# Install dependencies
+# One-click setup & launch:
+# Windows: start.bat
+# macOS / Linux: chmod +x start.sh && ./start.sh
+
+# Or manual virtual environment setup:
+python -m venv .venv
+# Linux/macOS: source .venv/bin/activate | Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
 # Configure environment variables
@@ -147,11 +153,12 @@ Open your browser to:
 ### Universal Chat
 | Method | Endpoint | Description |
 |---|---|---|
+| `GET` | `/auth/status` | Validate caller API key and return `model`, `is_admin`, and runtime `env` |
 | `POST` | `/chat` | Send prompt to AI Employee (`message`, optional `session_id`) |
 | `GET` | `/chat/{session_id}/history` | Retrieve full message thread for session |
 | `DELETE` | `/chat/{session_id}` | Clear and reset a chat session |
 | `GET` | `/sessions` | List all active and stored session IDs |
-| `GET` | `/tools` | List all 38 registered tools and schema descriptions |
+| `GET` | `/tools` | List all 37 registered tools and schema descriptions |
 
 ### Knowledge Base & RAG Management
 | Method | Endpoint | Description |
@@ -177,6 +184,7 @@ Open your browser to:
 | `POST` | `/workflows/plan` | Decompose goal into steps with approval gates |
 | `GET` | `/workflows/tasks` | List all active workflows and statuses |
 | `GET` | `/workflows/tasks/{id}` | Live workflow execution logs and step breakdown |
+| `POST` | `/workflows/tasks/{id}/approval-request` | Pause workflow step and request human review |
 | `POST` | `/workflows/tasks/{id}/approve` | Submit human approval decision (`approved: true/false`) |
 | `POST` | `/workflows/tasks/{id}/verify` | Verify task deliverables against criteria |
 | `POST` | `/workflows/run-tests` | **[Admin Only]** Run pytest test runner in restricted subprocess |
@@ -187,12 +195,19 @@ Open your browser to:
 ## 🐳 Production Deployment
 
 ### 1. Single-Server AWS EC2 Production Guide
-For full setup on AWS EC2 Ubuntu Linux with Nginx reverse proxy, Certbot SSL, systemd, and automated backups, see:
+For full setup on AWS EC2 Ubuntu Linux with Docker Compose, Nginx reverse proxy, Certbot SSL, and automated backups, see:
 👉 [Production Deployment Guide (infra/DEPLOY.md)](infra/DEPLOY.md) and [Nginx Configuration (infra/nginx.conf)](infra/nginx.conf).
 
 ### 2. Docker Compose (Quickstart)
 
+First copy `.env.example` to `.env`, set a strong 32+ char `APP_API_KEY`, and on Linux hosts ensure writable bind-mount permissions for container UID `10001`:
+
 ```bash
+cp .env.example .env
+mkdir -p data workspace knowledge_base reports
+# On Linux hosts:
+sudo chown -R 10001:10001 data workspace knowledge_base reports
+
 docker compose up --build -d
 ```
 Docker Compose configures volume mounts for `workspace/`, `data/`, `knowledge_base/`, and `reports/` to preserve data across container restarts.
@@ -208,13 +223,13 @@ python scripts/smoke_test.py --base-url http://localhost:8000 --api-key your_sec
 
 ### 4. Cloud Deployment (Render / Railway / Heroku)
 - **Render:** Connect the repo. Render reads [`render.yaml`](render.yaml) automatically with starter plan, health check, and persistent disk.
-- **Railway / Heroku:** Deploys via [`Procfile`](Procfile) with Gunicorn and Uvicorn workers (`--workers 1 --threads 4`).
+- **Railway / Heroku:** Deploys via [`Procfile`](Procfile) with Gunicorn and single Uvicorn worker (`--workers 1`).
 
 ---
 
 ## 🧪 Testing & Verification
 
-The project includes **93 automated tests** with **80%+ statement coverage**, including unit tests, concurrency load tests, Playwright browser end-to-end tests, and container smoke tests:
+The project includes **175+ automated tests** with **80%+ statement coverage**, including unit tests, security hardening checks, concurrency load tests, Playwright browser end-to-end tests, and container smoke tests:
 
 ```bash
 # Run the complete test suite

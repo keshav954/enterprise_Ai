@@ -37,8 +37,14 @@ def read_env_value(env_path: Path, key: str) -> str:
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        if k.strip() == key:
-            return v.strip().strip('"').strip("'")
+        if k.strip() != key:
+            continue
+        val = v.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            return val[1:-1]
+        if "#" in val:
+            val = val.split("#", 1)[0].strip()
+        return val.strip('"').strip("'")
     return ""
 
 
@@ -112,33 +118,43 @@ def validate_bind_host(host: str, env_path: Path = Path(".env")) -> None:
 
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
-    """Parse CLI arguments. Defaults host to 127.0.0.1 unless --host is passed explicitly."""
+    """Parse CLI arguments. Defaults host to HOST env/.env (127.0.0.1 fallback) unless --host is passed."""
+    env_path = Path(".env")
+    # Honor explicit HOST in .env (guarded by validate_bind_host), while ignoring ambient HOST env vars
+    default_host = read_env_value(env_path, "HOST") or "127.0.0.1"
+    raw_port = os.getenv("PORT") or read_env_value(env_path, "PORT") or "8000"
+    try:
+        default_port = int(raw_port)
+    except ValueError:
+        default_port = 8000
+    default_debug = (os.getenv("DEBUG") or read_env_value(env_path, "DEBUG")).lower() in ("1", "true", "yes")
+
     parser = argparse.ArgumentParser(
         description="Enterprise AI Employee Server",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
         "--host",
-        default="127.0.0.1",
+        default=default_host,
         help="Network interface to bind to (pass --host 0.0.0.0 explicitly to expose externally)",
     )
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.getenv("PORT", "8000")),
+        default=default_port,
         help="Port to listen on",
     )
     parser.add_argument(
         "--reload",
         action="store_true",
-        default=os.getenv("DEBUG", "").lower() in ("1", "true", "yes"),
+        default=default_debug,
         help="Enable auto-reload on code changes (development)",
     )
     parser.add_argument(
         "--workers",
         type=int,
         default=1,
-        help="Number of worker processes. Default is 1 for safe in-memory sessions and SQLite stores.",
+        help="Number of worker processes. Enforced at 1 while sessions and rate limits are in-memory.",
     )
     return parser.parse_args(argv)
 
@@ -147,6 +163,12 @@ def main(argv: Optional[list[str]] = None):
     args = parse_args(argv)
     env_path = Path(".env")
     example_path = Path(".env.example")
+
+    if args.workers > 1:
+        print(
+            f"[WARNING] --workers {args.workers} requested, but in-memory sessions/rate-limits require a single worker. Using 1 worker.",
+            file=sys.stderr,
+        )
 
     # Refuse non-loopback bind if no API key is configured
     try:
@@ -159,14 +181,16 @@ def main(argv: Optional[list[str]] = None):
     ensure_env_api_key(env_path=env_path, example_path=example_path)
 
     # Import settings after .env is prepared so Settings reads the newly generated key
-    from app.config.settings import settings
+    from app.config.settings import is_configured_gemini_key, settings
+
+    gemini_ready = is_configured_gemini_key(settings.gemini_api_key or os.getenv("GEMINI_API_KEY", ""))
 
     print("=" * 60)
     print("  Enterprise AI Employee API & Dashboard")
     print(f"  URL: http://{args.host}:{args.port}")
     print(f"  Dashboard: http://{args.host}:{args.port}/dashboard")
     print(f"  Model: {settings.gemini_model}")
-    print(f"  Gemini Configured: {'Yes' if settings.gemini_api_key else 'No (set GEMINI_API_KEY in .env)'}")
+    print(f"  Gemini Configured: {'Yes' if gemini_ready else 'No (set GEMINI_API_KEY in .env)'}")
     print("=" * 60)
 
     uvicorn.run(
@@ -174,7 +198,8 @@ def main(argv: Optional[list[str]] = None):
         host=args.host,
         port=args.port,
         reload=args.reload,
-        workers=args.workers if not args.reload else 1,
+        workers=1,
+        proxy_headers=True,
     )
 
 

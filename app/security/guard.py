@@ -5,9 +5,10 @@ import contextvars
 import hashlib
 import logging
 import secrets
+import threading
 import time
 from collections import defaultdict
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from fastapi import Header, HTTPException, Request
 
@@ -17,6 +18,15 @@ from app.tools.workspace_tools import set_current_key_hash
 logger = logging.getLogger(__name__)
 
 current_admin_status: contextvars.ContextVar[bool] = contextvars.ContextVar("current_admin_status", default=False)
+_rate_lock = threading.Lock()
+_rate_limits: Dict[str, List[float]] = defaultdict(list)
+_heavy_rate_limits: Dict[str, List[float]] = defaultdict(list)
+_auth_failure_limits: Dict[str, List[float]] = defaultdict(list)
+_MAX_TRACKER_KEYS = 512
+
+
+def _normalized_env() -> str:
+    return settings.env.strip().lower()
 
 
 def set_current_admin(is_admin: bool):
@@ -31,7 +41,7 @@ def get_current_admin() -> bool:
 
 def is_admin_key_string(provided_key: str) -> bool:
     """Checks whether a given key string is an authorized admin key."""
-    if not settings.api_keys and settings.env.lower() == "development":
+    if not settings.all_api_keys and _normalized_env() == "development":
         return True
     if not provided_key:
         return False
@@ -40,41 +50,109 @@ def is_admin_key_string(provided_key: str) -> bool:
 
 def is_admin_request(request: Request) -> bool:
     """Checks whether the request is authenticated with an admin key."""
-    if not settings.api_keys and settings.env.lower() == "development":
+    if not settings.all_api_keys and _normalized_env() == "development":
         return True
+    if hasattr(request.state, "is_admin"):
+        return bool(request.state.is_admin)
     provided_key = getattr(request.state, "api_key", None)
     return is_admin_key_string(provided_key or "")
 
-# In-memory sliding window rate limiter: key_hash/client_ip -> list of timestamps
-_rate_limits: Dict[str, List[float]] = defaultdict(list)
+
+def _prune_stale_callers(tracker: Dict[str, List[float]], window_start: float) -> None:
+    """Sweep inactive caller buckets when tracker grows large to prevent unbounded memory growth."""
+    if len(tracker) <= _MAX_TRACKER_KEYS:
+        return
+    stale = [k for k, ts_list in tracker.items() if not any(t > window_start for t in ts_list)]
+    for k in stale:
+        tracker.pop(k, None)
+    if len(tracker) > _MAX_TRACKER_KEYS:
+        excess = len(tracker) - _MAX_TRACKER_KEYS
+        for k in sorted(tracker, key=lambda key: max(tracker[key]) if tracker[key] else 0.0)[:excess]:
+            tracker.pop(k, None)
 
 
-def verify_api_key(
+def _check_and_consume_limits(
+    caller_id: str,
+    checks: List[Tuple[int, Dict[str, List[float]]]],
+) -> bool:
+    """Atomically verify all sliding-window rate limits before consuming quota."""
+    now = time.monotonic()
+    window_start = now - 60.0
+
+    with _rate_lock:
+        pruned_lists: List[Tuple[int, Dict[str, List[float]], List[float]]] = []
+        for limit, tracker in checks:
+            if limit <= 0:
+                continue
+            timestamps = [t for t in tracker[caller_id] if t > window_start]
+            if timestamps:
+                tracker[caller_id] = timestamps
+            else:
+                tracker.pop(caller_id, None)
+            _prune_stale_callers(tracker, window_start)
+
+            if len(timestamps) >= limit:
+                oldest_in_window = timestamps[0]
+                retry_after = max(1, int(oldest_in_window + 60.0 - now + 0.999))
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Rate limit exceeded: maximum {limit} requests per minute.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            pruned_lists.append((limit, tracker, timestamps))
+
+        for _, tracker, timestamps in pruned_lists:
+            timestamps.append(now)
+            tracker[caller_id] = timestamps
+
+    return True
+
+
+async def verify_api_key(
     request: Request,
     authorization: Optional[str] = Header(None, alias="Authorization"),
 ) -> str:
     """
     Validates API authorization key using constant-time comparison.
     Requires header: 'Authorization: Bearer <key>'
+    Accepts keys configured in APP_API_KEY, API_AUTH_TOKEN, and APP_ADMIN_KEYS.
     If settings.env == 'production' and no keys are configured, raises RuntimeError.
     Stores the caller's sha256 key hash in request.state.key_hash for session isolation.
     """
-    valid_keys = settings.api_keys
-    is_production = settings.env.lower() == "production"
+    valid_keys = settings.all_api_keys
+    env = _normalized_env()
+    is_production = env == "production"
 
     if is_production and not valid_keys:
         raise RuntimeError("Production mode requires APP_API_KEY to be configured.")
 
     if not valid_keys:
+        if env != "development":
+            raise HTTPException(
+                status_code=500,
+                detail=f"Open access is forbidden in '{settings.env}' mode without APP_API_KEY.",
+            )
         # Development mode without keys configured: allow open access with default dev hash
         dev_hash = "dev_default"
         request.state.key_hash = dev_hash
+        request.state.is_admin = True
         set_current_key_hash(dev_hash)
         set_current_admin(True)
         return dev_hash
 
-    if not authorization or not authorization.startswith("Bearer "):
-        client_ip = request.client.host if request.client else "unknown"
+    client_ip = request.client.host if request.client else "unknown"
+
+    def _record_auth_failure_and_raise(status_detail: str) -> None:
+        auth_limit = settings.effective_rate_limit
+        if auth_limit > 0:
+            _check_and_consume_limits(f"auth_fail:{client_ip}", [(auth_limit, _auth_failure_limits)])
+        raise HTTPException(
+            status_code=401,
+            detail=status_detail,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not authorization or len(authorization) < 7 or authorization[:7].lower() != "bearer ":
         logger.warning(
             "Security event: Missing or malformed Authorization header from IP %s on %s %s",
             client_ip,
@@ -82,17 +160,14 @@ def verify_api_key(
             request.url.path,
             extra={"request_id": getattr(request.state, "request_id", "-")},
         )
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized: Missing or invalid Authorization header. Expected 'Bearer <key>'.",
-            headers={"WWW-Authenticate": "Bearer"},
+        _record_auth_failure_and_raise(
+            "Unauthorized: Missing or invalid Authorization header. Expected 'Bearer <key>'."
         )
 
     provided_key = authorization[7:].strip()
     matched = any(secrets.compare_digest(provided_key, vk) for vk in valid_keys)
 
     if not matched:
-        client_ip = request.client.host if request.client else "unknown"
         logger.warning(
             "Security event: Failed authentication attempt with invalid API key from IP %s on %s %s",
             client_ip,
@@ -100,22 +175,19 @@ def verify_api_key(
             request.url.path,
             extra={"request_id": getattr(request.state, "request_id", "-")},
         )
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized: Invalid API key.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        _record_auth_failure_and_raise("Unauthorized: Invalid API key.")
 
     key_hash = hashlib.sha256(provided_key.encode("utf-8")).hexdigest()
+    is_admin = is_admin_key_string(provided_key)
     request.state.key_hash = key_hash
     request.state.api_key = provided_key
+    request.state.is_admin = is_admin
     set_current_key_hash(key_hash)
-    is_admin = is_admin_key_string(provided_key)
     set_current_admin(is_admin)
     return key_hash
 
 
-def verify_admin_key(
+async def verify_admin_key(
     request: Request,
     authorization: Optional[str] = Header(None, alias="Authorization"),
 ) -> str:
@@ -123,7 +195,7 @@ def verify_admin_key(
     Validates that the caller has admin permissions.
     Raises 401 if unauthorized, 403 if valid non-admin key.
     """
-    key_hash = verify_api_key(request, authorization)
+    key_hash = await verify_api_key(request, authorization)
     if not is_admin_request(request):
         client_ip = request.client.host if request.client else "unknown"
         logger.warning(
@@ -138,6 +210,7 @@ def verify_admin_key(
             status_code=403,
             detail="Forbidden: Admin privileges required for this operation.",
         )
+    set_current_admin(True)
     return key_hash
 
 
@@ -145,58 +218,41 @@ def verify_admin_key(
 verify_api_token = verify_api_key
 
 
-# In-memory sliding window rate limiter: key_hash/client_ip -> list of timestamps
-_rate_limits: Dict[str, List[float]] = defaultdict(list)
-_heavy_rate_limits: Dict[str, List[float]] = defaultdict(list)
+def reset_rate_limits():
+    """Clears all rate-limit tracking buckets cleanly (for tests)."""
+    with _rate_lock:
+        _rate_limits.clear()
+        _heavy_rate_limits.clear()
+        _auth_failure_limits.clear()
 
 
-def _check_rate_limit(request: Request, limit: int, tracker: Dict[str, List[float]]) -> bool:
-    if limit <= 0:
-        return True
-
-    # Identify caller by key_hash or client host
+def _caller_id(request: Request) -> str:
     caller_id = getattr(request.state, "key_hash", None)
     if not caller_id:
         caller_id = request.client.host if request.client else "unknown"
-
-    now = time.time()
-    window_start = now - 60.0
-
-    # Prune timestamps outside current 60s window
-    timestamps = [t for t in tracker[caller_id] if t > window_start]
-    tracker[caller_id] = timestamps
-
-    if len(timestamps) >= limit:
-        oldest_in_window = timestamps[0]
-        retry_after = max(1, int(oldest_in_window + 60.0 - now + 0.999))
-        raise HTTPException(
-            status_code=429,
-            detail=f"Rate limit exceeded: maximum {limit} requests per minute.",
-            headers={"Retry-After": str(retry_after)},
-        )
-
-    tracker[caller_id].append(now)
-    return True
+    return caller_id
 
 
-def rate_limiter(request: Request) -> bool:
+async def rate_limiter(request: Request) -> bool:
     """
     In-memory sliding-window rate limiter per API key (or client IP fallback).
     Returns HTTP 429 with Retry-After header when rate limit is exceeded.
     """
-    return _check_rate_limit(request, settings.effective_rate_limit, _rate_limits)
+    return _check_and_consume_limits(
+        _caller_id(request),
+        [(settings.effective_rate_limit, _rate_limits)],
+    )
 
 
-def heavy_rate_limiter(request: Request) -> bool:
+async def heavy_rate_limiter(request: Request) -> bool:
     """
     Strict sliding-window rate limiter for expensive operations (upload, rebuild, run-tests).
-    Default: RATE_LIMIT_HEAVY_PER_MIN (5/min).
+    Checks both heavy and standard limits atomically so rejected requests do not burn standard quota.
     """
-    _check_rate_limit(request, settings.effective_rate_limit, _rate_limits)
-    return _check_rate_limit(request, settings.rate_limit_heavy_per_min, _heavy_rate_limits)
-
-
-def reset_rate_limits():
-    """Utility function to clear in-memory rate limit records (used in tests)."""
-    _rate_limits.clear()
-    _heavy_rate_limits.clear()
+    return _check_and_consume_limits(
+        _caller_id(request),
+        [
+            (settings.effective_heavy_rate_limit, _heavy_rate_limits),
+            (settings.effective_rate_limit, _rate_limits),
+        ],
+    )

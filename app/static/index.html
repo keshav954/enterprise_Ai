@@ -11,43 +11,34 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
   
-  <!-- DOMPurify for XSS Protection (with SRI integrity check) -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.9/purify.min.js" integrity="sha384-3HPB1XT51W3gGRxAmZ+qbZwRpRlFQL632y8x+adAqCr4Wp3TaWwCLSTAJJKbyWEK" crossorigin="anonymous"></script>
-  
-  <!-- Critical Inline Styles to prevent SVG expansion / FOUC -->
-  <style>
-    svg { max-width: 100%; }
-    .brand-logo { width: 28px !important; height: 28px !important; max-width: 28px !important; max-height: 28px !important; flex-shrink: 0; }
-    .stat-ring-svg { width: 110px !important; height: 110px !important; max-width: 110px !important; max-height: 110px !important; }
-    .icon-search { width: 20px !important; height: 20px !important; max-width: 20px !important; }
-    .icon-theme { width: 24px !important; height: 24px !important; max-width: 24px !important; }
-    .icon-upload { width: 24px !important; height: 24px !important; max-width: 24px !important; }
-    .btn-arrow, .icon-plan, .icon-refresh { width: 16px !important; height: 16px !important; max-width: 16px !important; }
-  </style>
+  <!-- Local DOMPurify & Local Marked for Safe Offline Markdown Rendering -->
+  <script src="/static/vendor/purify.min.js"></script>
+  <script src="/static/vendor/marked.min.js"></script>
+  <script>
+    if (window.location.protocol === 'file:') {
+      document.write('<script src="vendor/purify.min.js"><\/script><script src="vendor/marked.min.js"><\/script>');
+    }
+  </script>
 
-  <!-- Main Stylesheet (with relative fallback for file:// protocol) -->
-  <link rel="stylesheet" href="/static/style.css">
-  <link rel="stylesheet" href="style.css">
+  <!-- Main Stylesheet (with relative fallback only for file:// protocol) -->
+  <link rel="stylesheet" href="/static/style.css?v=3">
+  <script>
+    if (window.location.protocol === 'file:') {
+      document.write('<link rel="stylesheet" href="style.css">');
+    }
+  </script>
 </head>
 <body>
   <!-- File Protocol Warning Banner -->
-  <div id="file-protocol-warning" style="display:none; background:#2447E6; color:#ffffff; padding:12px 20px; text-align:center; font-family:'Inter', sans-serif; font-size:14px; line-height:1.5; z-index:99999; border-bottom:1px solid #1B38BE;">
-    ℹ️ <strong>Enterprise AI Employee:</strong> You opened this file directly from disk. To connect to the backend server and AI models, please navigate to <a href="http://localhost:8000" style="color:#ffffff; text-decoration:underline; font-weight:700;">http://localhost:8000</a> in your browser with the server running.
+  <div id="file-protocol-warning" class="file-protocol-banner hidden">
+    ℹ️ <strong>Enterprise AI Employee:</strong> You opened this file directly from disk. To connect to the backend server and AI models, please navigate to <a href="http://127.0.0.1:8000" class="file-protocol-link">http://127.0.0.1:8000</a> in your browser with the server running.
   </div>
-  <script>
-    if (window.location.protocol === 'file:') {
-      document.addEventListener('DOMContentLoaded', function() {
-        var w = document.getElementById('file-protocol-warning');
-        if (w) w.style.display = 'block';
-      });
-    }
-  </script>
   <div class="app-shell">
     <!-- Top Bar Navigation -->
     <header class="app-topbar" role="banner">
       <div class="topbar-left">
         <a href="#home" class="app-brand" id="brand-link" aria-label="Enterprise AI Employee Home">
-          <svg class="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="width:28px; height:28px; max-width:28px; max-height:28px; flex-shrink:0;">
+          <svg class="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
             <rect width="28" height="28" rx="8" fill="currentColor" fill-opacity="0.12" />
             <circle cx="14" cy="14" r="8" stroke="currentColor" stroke-width="2.5" />
             <circle cx="14" cy="14" r="3" fill="currentColor" />
@@ -165,7 +156,7 @@
                 </div>
                 <div class="preview-desc" id="home-preview-description">Sample proposed step awaiting confirmation</div>
                 <div class="preview-actions">
-                  <button type="button" class="btn-sm btn-primary" id="btn-home-review-action">Review</button>
+                  <button type="button" class="btn-primary-sm" id="btn-home-review-action">Review</button>
                 </div>
               </div>
             </div>
@@ -180,9 +171,9 @@
             
             <div class="knowledge-stats-body">
               <div class="stat-ring-container">
-                <svg class="stat-ring-svg" width="110" height="110" viewBox="0 0 100 100" aria-hidden="true" style="width:110px; height:110px; max-width:110px; max-height:110px;">
+                <svg class="stat-ring-svg" width="110" height="110" viewBox="0 0 100 100" aria-hidden="true">
                   <circle class="ring-bg" cx="50" cy="50" r="40" stroke-width="10"/>
-                  <circle class="ring-progress" id="home-kb-ring" cx="50" cy="50" r="40" stroke-width="10" stroke-dasharray="251.2" stroke-dashoffset="60"/>
+                  <circle class="ring-progress" id="home-kb-ring" cx="50" cy="50" r="40" stroke-width="10" stroke-dasharray="251.2" stroke-dashoffset="251.2"/>
                 </svg>
                 <div class="stat-ring-center">
                   <span class="stat-ring-value" id="home-kb-doc-count">0</span>
@@ -228,7 +219,7 @@
           <div class="tile tile-usage" id="tile-usage">
             <div class="tile-header">
               <h2 class="tile-title">Usage today</h2>
-              <span class="badge-neutral" id="home-usage-env">development</span>
+              <span class="badge-neutral" id="home-usage-env">-</span>
             </div>
             
             <div class="usage-stats-grid">
@@ -261,6 +252,7 @@
                 <span class="task-badge">Task</span>
                 <span class="task-session-id font-mono" id="assistant-session-id">session-id</span>
                 <button type="button" class="btn-ghost-sm" id="btn-assistant-new-task">New Task</button>
+                <button type="button" class="btn-ghost-sm" id="btn-assistant-delete-session" title="Delete session history">Delete Session</button>
               </div>
               <h2 class="task-question" id="assistant-task-question">No active task. Use Home or ask a question below.</h2>
             </div>
@@ -394,7 +386,7 @@
                           <th>#</th>
                           <th>Step Description</th>
                           <th>Status</th>
-                          <th>Tool</th>
+                          <th>Gate</th>
                         </tr>
                       </thead>
                       <tbody id="detail-steps-tbody"></tbody>
@@ -440,11 +432,11 @@
             </div>
             <div class="lib-stat-card">
               <span class="lib-stat-label">Index Embedding Dimension</span>
-              <span class="lib-stat-number font-mono">768</span>
+              <span class="lib-stat-number font-mono">384</span>
             </div>
-            <div class="lib-stat-card admin-only" id="lib-stat-admin-card">
+            <div class="lib-stat-card" id="lib-stat-admin-card">
               <span class="lib-stat-label">Access Level</span>
-              <span class="lib-stat-number success" id="lib-stat-admin-status">Read Only</span>
+              <span class="lib-stat-number muted" id="lib-stat-admin-status">Read Only</span>
             </div>
           </div>
 
@@ -536,7 +528,7 @@
         <div class="modal-header">
           <div class="modal-title-group">
             <h3 class="modal-title" id="modal-api-title">API Key Authentication</h3>
-            <span class="subtext">Enter your Enterprise AI Employee API key to authorize requests.</span>
+            <span class="subtext">Enter your server <code>APP_API_KEY</code> from <code>.env</code> or startup output to authorize requests.</span>
           </div>
           <button type="button" class="btn-icon" id="btn-close-api-key-prompt" aria-label="Close dialog">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -546,12 +538,12 @@
         </div>
         
         <div class="modal-body">
-          <label for="prompt-api-key-input" class="form-label">Bearer API Key</label>
+          <label for="prompt-api-key-input" class="form-label">Server Access Key (APP_API_KEY)</label>
           <div class="input-with-button">
-            <input type="password" id="prompt-api-key-input" class="form-input font-mono" placeholder="your_secret_api_key_here" autocomplete="off" />
+            <input type="password" id="prompt-api-key-input" class="form-input font-mono" placeholder="Paste APP_API_KEY here" autocomplete="off" />
             <button type="button" class="btn-outline-sm" id="btn-toggle-key-visibility" aria-label="Toggle password visibility">Show</button>
           </div>
-          <p class="modal-hint">Key is kept in <code>sessionStorage</code> only and never transmitted to external trackers.</p>
+          <p class="modal-hint">Use your server <code>APP_API_KEY</code> (not your <code>GEMINI_API_KEY</code>). Kept in <code>sessionStorage</code> only and never transmitted to external trackers.</p>
           <div class="modal-error hidden" id="modal-api-key-error" role="alert"></div>
         </div>
 
@@ -576,13 +568,13 @@
             </svg>
           </button>
         </div>
-        <div class="modal-body" style="max-height: 320px; overflow-y: auto; line-height: 1.6; font-size: 0.9rem;">
-          <h4 style="margin: 0 0 6px 0; color: var(--ink);">1. Data Isolation & Storage</h4>
-          <p style="margin: 0 0 12px 0; color: var(--muted);">Chat sessions, persistent memory, and workspace directories are partitioned strictly by caller API key hash. No user has access to another user's workspace files or task workflows.</p>
-          <h4 style="margin: 0 0 6px 0; color: var(--ink);">2. Zero External Tracking</h4>
-          <p style="margin: 0 0 12px 0; color: var(--muted);">This application does not load third-party ad pixels, external telemetry, or marketing cookies. API credentials remain in transient session memory.</p>
-          <h4 style="margin: 0 0 6px 0; color: var(--ink);">3. User Data Deletion</h4>
-          <p style="margin: 0 0 12px 0; color: var(--muted);">Users may delete their sessions and stored message histories at any time through the Assistant interface or the DELETE /chat/{session_id} API endpoint.</p>
+        <div class="modal-body modal-body-scroll">
+          <h4>1. Data Isolation & Storage</h4>
+          <p>Chat sessions, persistent memory, and workspace directories are partitioned strictly by caller API key hash. No user has access to another user's workspace files or task workflows.</p>
+          <h4>2. Zero External Tracking</h4>
+          <p>This application does not load third-party ad pixels, external telemetry, or marketing cookies. API credentials remain in transient session memory.</p>
+          <h4>3. User Data Deletion</h4>
+          <p>Users may delete their sessions and stored message histories at any time through the Assistant interface or the DELETE /chat/{session_id} API endpoint.</p>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn-primary" id="btn-dismiss-privacy-terms">Understood</button>
@@ -596,7 +588,7 @@
   </div>
 
   <!-- Main Controller Script -->
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=3"></script>
   <script>
     if (window.location.protocol === 'file:') {
       document.write('<script src="app.js"><\/script>');

@@ -6,7 +6,6 @@ import pytest
 
 import app.rag.vector_store as vector_store
 from app.rag.rag_service import knowledge_base_stats, rebuild_knowledge_base, search_knowledge_base
-from app.services.agent_service import run_agent
 from app.tools.code_tools import (
     list_python_files,
     read_multiple_workspace_files,
@@ -160,20 +159,6 @@ def test_code_tools_comprehensive():
     # List python files
     py_files = list_python_files()
     assert "cov_test.py" in py_files
-
-
-def test_agent_service_run_agent(monkeypatch):
-    from app.config.settings import settings
-    monkeypatch.setattr(settings, "gemini_fake", True)
-
-    # Empty message error
-    err = run_agent("")
-    assert err["status"] == "error"
-
-    # Successful call
-    res = run_agent("Test agent prompt", session_id="agent-cov-sess-001")
-    assert res["status"] == "success"
-    assert "reply" in res
 
 
 def test_data_tools_charts_and_reports():

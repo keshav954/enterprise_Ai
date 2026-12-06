@@ -64,6 +64,31 @@ def _isolate_test_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("SEED_SAMPLE_DATA", "0")
     monkeypatch.setattr(settings, "app_api_key", "")
     monkeypatch.delenv("APP_API_KEY", raising=False)
+    monkeypatch.setattr(settings, "app_admin_keys", "")
+    monkeypatch.delenv("APP_ADMIN_KEYS", raising=False)
+
+    from app.security.guard import current_admin_status, reset_rate_limits, set_current_admin
+    from app.tools.workflow_tools import _WORKFLOWS
+    from app.tools.workspace_tools import (
+        current_key_hash,
+        in_agent_execution,
+        set_agent_execution,
+        set_current_key_hash,
+    )
+
+    _WORKFLOWS.clear()
+    reset_rate_limits()
+    tok_hash = set_current_key_hash("dev_default")
+    tok_admin = set_current_admin(True)
+    tok_agent = set_agent_execution(False)
+    try:
+        yield
+    finally:
+        in_agent_execution.reset(tok_agent)
+        current_admin_status.reset(tok_admin)
+        current_key_hash.reset(tok_hash)
+        _WORKFLOWS.clear()
+        reset_rate_limits()
 
 
 @pytest.fixture

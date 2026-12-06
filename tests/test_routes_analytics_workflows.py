@@ -64,13 +64,18 @@ def test_get_report_existing_and_missing():
     missing_res = client.get("/analytics/reports/nonexistent_report_12345.md")
     assert missing_res.status_code == 404
 
-    # Existing report returns markdown
+    # Generate a tenant-scoped report and verify GET /analytics/reports/{name} returns 200
+    from app.tools.data_tools import generate_analysis_report
+
+    gen_msg = generate_analysis_report("monthly_sales.csv", "QA Smoke Summary", "Revenue stable.")
+    assert "successfully generated" in gen_msg
     reports_res = client.get("/analytics/reports")
     reports = reports_res.json().get("reports", [])
-    if reports:
-        first_report = reports[0]["name"]
-        res = client.get(f"/analytics/reports/{first_report}")
-        assert res.status_code == 200
+    assert len(reports) >= 1
+    first_report = reports[0]["name"]
+    res = client.get(f"/analytics/reports/{first_report}")
+    assert res.status_code == 200
+    assert "QA Smoke Summary" in res.text
 
 
 def test_get_report_path_traversal_guard():
