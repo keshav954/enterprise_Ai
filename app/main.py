@@ -242,11 +242,23 @@ async def request_id_and_logging_middleware(request: Request, call_next):
     duration_ms = round((time.time() - start_time) * 1000.0, 2)
     response.headers["X-Request-ID"] = req_id
 
-    # Security Headers (Compliance Check 10.1)
+    # Security Headers (Compliance Check 10.1 + strict 'self' CSP)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    if "Content-Security-Policy" not in response.headers and request.url.path not in ("/docs", "/redoc"):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self'; "
+            "style-src 'self'; "
+            "font-src 'self'; "
+            "img-src 'self' data:; "
+            "connect-src 'self'; "
+            "object-src 'none'; "
+            "base-uri 'self'; "
+            "frame-ancestors 'none'"
+        )
     if request.url.path.startswith("/static/") and "Cache-Control" not in response.headers:
         response.headers["Cache-Control"] = "no-cache"
 

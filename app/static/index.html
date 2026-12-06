@@ -5,28 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Enterprise AI Employee</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%232447E6'/><path d='M10 20 L16 8 L22 20 Z' fill='none' stroke='white' stroke-width='2.5'/></svg>">
-  
-  <!-- Google Fonts: Sora, Inter, JetBrains Mono -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
-  
-  <!-- Local DOMPurify & Local Marked for Safe Offline Markdown Rendering -->
+
+  <!-- Self-Hosted Fonts: Sora, Inter, JetBrains Mono (with SIL OFL licenses in /static/vendor/licenses/) -->
+  <link rel="stylesheet" href="/static/vendor/fonts.css">
+
+  <!-- Self-Hosted DOMPurify & Marked for Safe Offline Markdown Rendering -->
   <script src="/static/vendor/purify.min.js"></script>
   <script src="/static/vendor/marked.min.js"></script>
-  <script>
-    if (window.location.protocol === 'file:') {
-      document.write('<script src="vendor/purify.min.js"><\/script><script src="vendor/marked.min.js"><\/script>');
-    }
-  </script>
 
-  <!-- Main Stylesheet (with relative fallback only for file:// protocol) -->
-  <link rel="stylesheet" href="/static/style.css?v=3">
-  <script>
-    if (window.location.protocol === 'file:') {
-      document.write('<link rel="stylesheet" href="style.css">');
-    }
-  </script>
+  <!-- Main Stylesheet -->
+  <link rel="stylesheet" href="/static/style.css?v=4">
 </head>
 <body>
   <!-- File Protocol Warning Banner -->
@@ -588,11 +576,6 @@
   </div>
 
   <!-- Main Controller Script -->
-  <script src="/static/app.js?v=3"></script>
-  <script>
-    if (window.location.protocol === 'file:') {
-      document.write('<script src="app.js"><\/script>');
-    }
-  </script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

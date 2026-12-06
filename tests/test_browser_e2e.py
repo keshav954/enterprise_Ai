@@ -84,28 +84,54 @@ def browser_context():
             pytest.skip(f"Playwright chromium browser not ready: {e}")
 
 
-def test_dashboard_static_html_and_dompurify(browser_context, tmp_path):
+def test_dashboard_static_html_and_dompurify(browser_context, live_server_url):
     """
-    Loads dashboard HTML directly in headless browser to verify DOMPurify sanitizer and UI elements.
+    Loads dashboard over HTTP with strict CSP ('self'), verifies DOMPurify sanitization,
+    self-hosted fonts/assets, and checks zero console/CSP errors at 1440px and 390px viewports.
     """
     from pathlib import Path
-    html_path = Path(__file__).resolve().parent.parent / "app" / "static" / "index.html"
-    file_url = f"file:///{html_path.resolve().as_posix()}"
+
+    html_text = (Path(__file__).resolve().parent.parent / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "fonts.googleapis.com" not in html_text
+    assert "fonts.gstatic.com" not in html_text
+    assert "cdnjs.cloudflare.com" not in html_text
+
+    vendor_dir = Path(__file__).resolve().parent.parent / "app" / "static" / "vendor"
+    assert (vendor_dir / "fonts.css").exists()
+    assert list((vendor_dir / "fonts").glob("*.woff2"))
+    assert (vendor_dir / "licenses" / "Inter-OFL.txt").exists()
+    assert (vendor_dir / "licenses" / "Sora-OFL.txt").exists()
+    assert (vendor_dir / "licenses" / "JetBrainsMono-OFL.txt").exists()
+    assert (vendor_dir / "licenses" / "DOMPurify-LICENSE.txt").exists()
 
     page = browser_context.new_page()
 
-    # Track any unexpected dialogs (e.g. alert(1) if XSS fired)
+    # Track any unexpected dialogs, console errors, page errors, CSP violations, or external hosts
     alert_triggered = []
+    console_errors = []
+    page_errors = []
+    external_urls = []
     page.on("dialog", lambda dialog: (alert_triggered.append(dialog.message), dialog.dismiss()))
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on(
+        "request",
+        lambda req: external_urls.append(req.url)
+        if not (req.url.startswith(live_server_url) or req.url.startswith("data:"))
+        else None,
+    )
 
-    page.goto(file_url)
+    for width, height in ((1440, 900), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        resp = page.goto(f"{live_server_url}/dashboard")
+        assert resp is not None
+        csp = resp.headers.get("content-security-policy", "")
+        assert "default-src 'self'" in csp and "script-src 'self'" in csp
+        page.wait_for_selector(".tile-hero", timeout=8000)
 
-    # Check title and main header
+    # Check title and API key modal
     assert "Enterprise AI Employee" in page.title()
-
-    # Check API key modal prompt exists
-    api_key_modal = page.locator("#api-key-prompt-modal")
-    assert api_key_modal.count() > 0
+    assert page.locator("#api-key-prompt-modal").count() > 0
 
     # Inject XSS payload via DOMPurify + verify fail-closed escapeHtml when DOMPurify is absent
     sanitized_output = page.evaluate("""() => {
@@ -128,6 +154,9 @@ def test_dashboard_static_html_and_dompurify(browser_context, tmp_path):
     assert "<b>Safe Bold</b>" in sanitized_output
     assert "<img" not in fail_closed_html and "&lt;" in fail_closed_html
     assert len(alert_triggered) == 0, "XSS execution detected!"
+    assert console_errors == [], f"Unexpected console errors: {console_errors}"
+    assert page_errors == [], f"Unexpected page errors: {page_errors}"
+    assert external_urls == [], f"Unexpected external requests: {external_urls}"
 
     page.close()
 

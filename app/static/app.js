@@ -1110,13 +1110,15 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="source-header">
           <span class="source-filename">[${src.number}] ${escapeHtml(src.filename)}${src.page ? ` (p.${src.page})` : ''}</span>
           <div class="strength-bar-wrap" title="Confidence: ${src.strength}%">
-            <div class="strength-bar-fill" style="width: ${src.strength}%"></div>
+            <div class="strength-bar-fill"></div>
           </div>
         </div>
         <div class="source-snippet">
           Matched: <span class="source-highlight">${escapeHtml(src.matchedPhrase)}</span>
         </div>
       `;
+      const fillEl = item.querySelector('.strength-bar-fill');
+      if (fillEl) fillEl.style.width = `${src.strength}%`;
       railSourcesList.appendChild(item);
     });
   }
