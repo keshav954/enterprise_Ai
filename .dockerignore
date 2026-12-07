@@ -46,10 +46,12 @@ workspace/*
 reports/*
 !reports/.gitkeep
 
-# Tests (not needed in production image)
+# Tests and helper scripts (only container backup/restore scripts are included in image)
 tests/
 .pytest_cache/
-scripts/
+scripts/*
+!scripts/backup_db.py
+!scripts/restore_db.py
 
 # Archives
 *.zip
