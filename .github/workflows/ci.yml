@@ -78,6 +78,35 @@ jobs:
         run: |
           docker run --rm enterprise-ai-employee:ci python -m pip check
 
+      - name: Verify container scripts exist in Docker image and respond to --help
+        run: |
+          docker run --rm enterprise-ai-employee:ci python scripts/backup_db.py --help
+          if [ -f scripts/restore_db.py ]; then
+            docker run --rm enterprise-ai-employee:ci python scripts/restore_db.py --help
+          fi
+          python - <<'EOF'
+          import re
+          import subprocess
+          from pathlib import Path
+
+          deploy_text = Path("infra/DEPLOY.md").read_text(encoding="utf-8")
+          scripts = sorted(
+              set(
+                  re.findall(
+                      r"docker\s+compose\s+(?:exec|run)[^\n]*?\b(scripts/[A-Za-z0-9_.-]+\.py)\b",
+                      deploy_text,
+                  )
+              )
+          )
+          assert scripts, "Expected at least one container script in infra/DEPLOY.md"
+          for script_path in scripts:
+              subprocess.run(
+                  ["docker", "run", "--rm", "enterprise-ai-employee:ci", "test", "-f", script_path],
+                  check=True,
+              )
+          print("Verified scripts present inside Docker image:", scripts)
+          EOF
+
       - name: Run container and execute smoke test
         run: |
           docker run -d --name test-app \
