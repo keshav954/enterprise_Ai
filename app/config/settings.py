@@ -86,6 +86,7 @@ class Settings(BaseSettings):
 
     # Database & Retention
     memory_db_path: str = Field(default="data/memory.db", validation_alias="MEMORY_DB_PATH")
+    users_excel_path: str = Field(default="data/users_activity.xlsx", validation_alias="USERS_EXCEL_PATH")
     chat_retention_days: int = Field(default=90, validation_alias="CHAT_RETENTION_DAYS")
 
     model_config = SettingsConfigDict(
@@ -113,6 +114,13 @@ class Settings(BaseSettings):
     def _clean_memory_db_path(cls, v):
         if v is None or not str(v).strip():
             return "data/memory.db"
+        return str(v).strip()
+
+    @field_validator("users_excel_path", mode="before")
+    @classmethod
+    def _clean_users_excel_path(cls, v):
+        if v is None or not str(v).strip():
+            return "data/users_activity.xlsx"
         return str(v).strip()
 
     @field_validator("allowed_origins", mode="before")

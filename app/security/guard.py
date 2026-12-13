@@ -15,6 +15,7 @@ from fastapi import Header, HTTPException, Request
 
 from app.config.settings import settings
 from app.memory import memory_service
+from app.services.user_excel_service import record_user_usage
 from app.tools.workspace_tools import set_current_key_hash
 
 logger = logging.getLogger(__name__)
@@ -188,6 +189,16 @@ async def verify_api_key(
         set_current_key_hash(dev_hash)
         set_current_admin(True)
         _enforce_daily_quota(request, dev_hash, "dev_default", "dev_default", daily_limit)
+        if not getattr(request.state, "_user_recorded_this_req", False):
+            request.state._user_recorded_this_req = True
+            record_user_usage(
+                key_hash=dev_hash,
+                key_id="dev_default",
+                key_name="dev_default",
+                is_admin=True,
+                method=request.method,
+                endpoint=request.url.path,
+            )
         return dev_hash
 
     client_ip = request.client.host if request.client else "unknown"
@@ -250,6 +261,16 @@ async def verify_api_key(
     set_current_key_hash(key_hash)
     set_current_admin(is_admin)
     _enforce_daily_quota(request, key_hash, request.state.key_id, request.state.key_name, daily_limit)
+    if not getattr(request.state, "_user_recorded_this_req", False):
+        request.state._user_recorded_this_req = True
+        record_user_usage(
+            key_hash=key_hash,
+            key_id=request.state.key_id,
+            key_name=request.state.key_name,
+            is_admin=is_admin,
+            method=request.method,
+            endpoint=request.url.path,
+        )
     return key_hash
 
 

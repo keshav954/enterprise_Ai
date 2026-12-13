@@ -108,6 +108,9 @@ def create_plan(req: CreatePlanRequest, request: Request = None):
 
     current_hash = get_current_key_hash()
     task_id, plan = create_task_plan(goal=req.goal, proposed_steps=req.proposed_steps)
+    from app.services.user_excel_service import record_request_user_data
+
+    record_request_user_data(request, f"Workflow plan ({task_id}): {req.goal[:140]}")
     return {
         "task_id": task_id,
         "plan": plan,

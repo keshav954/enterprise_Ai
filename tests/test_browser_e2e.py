@@ -317,7 +317,7 @@ def test_screen_3_approvals_loads_and_calls_workflows(browser_context, live_serv
     assert page.locator("#detail-task-goal").inner_text() != ""
     # Wait until detail steps & audit logs actually render from /workflows/tasks/{id} details payload
     page.wait_for_function(
-        "() => !document.getElementById('detail-steps-tbody').innerText.includes('No steps declared')",
+        "() => document.querySelectorAll('#detail-steps-tbody tr').length >= 1 && !document.getElementById('detail-steps-tbody').innerText.includes('No steps declared')",
         timeout=8000,
     )
     assert page.locator("#detail-steps-tbody tr").count() >= 1

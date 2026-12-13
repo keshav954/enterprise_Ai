@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.security.guard import heavy_rate_limiter, rate_limiter, verify_admin_key, verify_api_token
 from app.services.ml_service import get_model_info, predict_delay, train_delay_model
+from app.services.user_excel_service import record_request_user_data
 from app.tools.data_tools import (
     _resolve_data_path,
     analyze_csv_file,
@@ -106,6 +107,7 @@ def analyze_dataset(req: AnalyzeRequest, request: Request = None):
         or "contains no worksheets." in result
     ):
         raise HTTPException(status_code=400, detail=result)
+    record_request_user_data(request, f"Analyze dataset: {req.filename}")
     return {"filename": req.filename, "analysis": result}
 
 
@@ -243,7 +245,9 @@ def train_model_endpoint(req: TrainModelRequest = TrainModelRequest(), request: 
             )
 
     try:
-        return train_delay_model(dataset_path=dataset_path, target_col=req.target_column)
+        res = train_delay_model(dataset_path=dataset_path, target_col=req.target_column)
+        record_request_user_data(request, f"Trained ML model: {req.dataset_filename or 'operations_tasks_history.csv'}")
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -251,10 +255,10 @@ def train_model_endpoint(req: TrainModelRequest = TrainModelRequest(), request: 
 
 
 @router.post("/predict-delay", dependencies=[Depends(verify_api_token), Depends(rate_limiter)])
-def predict_delay_endpoint(req: PredictDelayRequest):
+def predict_delay_endpoint(req: PredictDelayRequest, request: Request = None):
     """Predict schedule delay (days) and risk tier using the trained ML model."""
     try:
-        return predict_delay(
+        res = predict_delay(
             department=req.department,
             priority=req.priority,
             budget=req.budget,
@@ -264,5 +268,10 @@ def predict_delay_endpoint(req: PredictDelayRequest):
             complexity_score=req.complexity_score,
             completion_pct=req.completion_pct,
         )
+        record_request_user_data(
+            request,
+            f"Predict delay: dept={req.department}, priority={req.priority}, budget={req.budget}",
+        )
+        return res
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -39,6 +39,7 @@ data/chroma/
 data/vectors/
 data/models/
 data/backups/
+data/*.xlsx
 knowledge_base/*
 !knowledge_base/.gitkeep
 workspace/*

@@ -37,6 +37,8 @@ Thumbs.db
 *.db-wal
 app/memory/memory.db
 data/memory.db*
+data/users_activity.xlsx
+data/*.xlsx
 data/backups/
 
 # Vector store runtime data & ML artifacts
