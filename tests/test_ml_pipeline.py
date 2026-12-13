@@ -126,3 +126,45 @@ def test_analytics_ml_routes_auth_and_flow(monkeypatch, tmp_path):
     data = res_pred.json()
     assert data["predicted_days_delayed"] >= 0.0
     assert data["risk_level"] in ("Low", "Moderate", "High")
+
+
+def test_ensure_default_model_trained_and_shared_across_users(monkeypatch, tmp_path):
+    from app.tools.workspace_tools import set_current_key_hash
+
+    _isolate_ml_dir(monkeypatch, tmp_path)
+
+    # Fresh environment without any prebuilt .joblib auto-trains cleanly from default dataset
+    first = ml_service.ensure_default_model_trained()
+    assert first["status"] == "success"
+    assert first["dataset_rows"] == 1200
+
+    # Subsequent startups skip retraining quickly
+    second = ml_service.ensure_default_model_trained()
+    assert second["status"] == "already_trained"
+    assert second["trained"] is True
+
+    # Multiple non-admin callers can all use the shared trained model for their work
+    key_a = "teammate-alpha-key-1234567890"
+    key_b = "teammate-beta-key-12345678901"
+    monkeypatch.setattr(settings, "app_api_key", f"admin-boss-12345678901234,{key_a},{key_b}")
+    monkeypatch.setattr(settings, "app_admin_keys", "admin-boss-12345678901234")
+    monkeypatch.setattr(settings, "rate_limit_per_min", 0)
+
+    for k in (key_a, key_b):
+        hdr = {"Authorization": f"Bearer {k}"}
+        assert client.get("/analytics/model-info", headers=hdr).json()["trained"] is True
+        pred = client.post(
+            "/analytics/predict-delay",
+            headers=hdr,
+            json={"department": "Engineering", "priority": "High", "budget": 18000},
+        )
+        assert pred.status_code == 200
+        assert pred.json()["predicted_days_delayed"] >= 0.0
+
+    # Agent tool prediction also works across different caller key_hash contexts
+    set_current_key_hash("hash_user_a")
+    out_a = predict_task_delay("Product", "Medium", 12000)
+    set_current_key_hash("hash_user_b")
+    out_b = predict_task_delay("Product", "Medium", 12000)
+    assert "Task Delay Prediction" in out_a
+    assert out_a == out_b

@@ -27,6 +27,7 @@ from app.routes.workflows import router as workflows_router
 from app.security.guard import is_admin_request, rate_limiter, verify_admin_key, verify_api_key
 from app.services import gemini_service
 from app.services.gemini_service import verify_configured_model_availability
+from app.services.ml_service import ensure_default_model_trained
 from app.tools.company_tools import TOOLS
 
 # Configure single-line JSON structured logging
@@ -145,6 +146,18 @@ async def lifespan(app: FastAPI):
         )
 
     startup_vector_index_check()
+
+    try:
+        ml_res = await run_in_threadpool(ensure_default_model_trained)
+        if ml_res.get("status") == "success":
+            logger.info(
+                "Trained shared task-delay ML model on startup (%d rows, test R2=%s).",
+                ml_res.get("dataset_rows", 0),
+                (ml_res.get("metrics") or {}).get("test_r2"),
+                extra={"request_id": "startup"},
+            )
+    except Exception as exc:
+        logger.warning("Startup ML model preparation skipped: %s", exc, extra={"request_id": "startup"})
 
     try:
         purge_res = purge_expired_messages()

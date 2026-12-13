@@ -34,6 +34,7 @@ ALL_FEATURES: List[str] = CATEGORICAL_FEATURES + NUMERIC_FEATURES
 DEFAULT_TARGET = "Days_Delayed"
 
 _model_lock = threading.Lock()
+_train_lock = threading.Lock()
 _cached_bundle: Optional[Dict[str, Any]] = None
 _cached_mtime: Optional[float] = None
 
@@ -176,6 +177,28 @@ def train_delay_model(
         "metadata_path": str(metadata_path),
         **metadata,
     }
+
+
+def ensure_default_model_trained(model_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """
+    Ensure the shared task-delay model is trained and ready for all users on startup.
+    If the artifact is already present, returns immediately; otherwise trains from DEFAULT_DATASET_PATH.
+    """
+    target_dir = Path(model_dir) if model_dir else MODEL_DIR
+    model_path = target_dir / MODEL_FILENAME
+    if model_path.exists():
+        return {"status": "already_trained", **get_model_info(model_dir=target_dir)}
+
+    with _train_lock:
+        if model_path.exists():
+            return {"status": "already_trained", **get_model_info(model_dir=target_dir)}
+        if not DEFAULT_DATASET_PATH.exists():
+            return {
+                "status": "skipped",
+                "trained": False,
+                "message": f"Default dataset missing: {DEFAULT_DATASET_PATH}",
+            }
+        return train_delay_model(dataset_path=DEFAULT_DATASET_PATH, model_dir=target_dir)
 
 
 def _load_bundle(model_dir: Optional[Path] = None) -> Optional[Dict[str, Any]]:

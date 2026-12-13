@@ -46,12 +46,13 @@ workspace/*
 reports/*
 !reports/.gitkeep
 
-# Tests and helper scripts (only container backup/restore scripts are included in image)
+# Tests and helper scripts (only container backup/restore and ML train scripts are included in image)
 tests/
 .pytest_cache/
 scripts/*
 !scripts/backup_db.py
 !scripts/restore_db.py
+!scripts/train_model.py
 
 # Archives
 *.zip
