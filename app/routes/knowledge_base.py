@@ -198,6 +198,9 @@ async def upload_document(
                 raise
 
     rebuild_res, stats = await run_in_threadpool(_persist_and_rebuild)
+    from app.services.user_excel_service import record_request_user_data
+
+    record_request_user_data(request, f"Uploaded KB doc: {safe_filename}")
 
     return {
         "status": "success",

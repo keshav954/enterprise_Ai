@@ -163,6 +163,36 @@ def init_db():
             );
         """)
 
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS app_users (
+                key_hash TEXT PRIMARY KEY,
+                key_id TEXT NOT NULL DEFAULT '',
+                key_name TEXT NOT NULL DEFAULT '',
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                total_requests INTEGER NOT NULL DEFAULT 0,
+                last_endpoint TEXT NOT NULL DEFAULT '',
+                last_action_summary TEXT NOT NULL DEFAULT ''
+            );
+        """)
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                recorded_at TEXT NOT NULL,
+                key_hash TEXT NOT NULL,
+                key_id TEXT NOT NULL DEFAULT '',
+                key_name TEXT NOT NULL DEFAULT '',
+                method TEXT NOT NULL DEFAULT '',
+                endpoint TEXT NOT NULL DEFAULT '',
+                data_summary TEXT NOT NULL DEFAULT ''
+            );
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_user_activity_key_hash ON user_activity(key_hash);
+        """)
+
         conn.commit()
 
 
@@ -409,6 +439,8 @@ def delete_all_data_for_key(key_hash: str) -> Dict[str, Any]:
         cur_msg = conn.execute("DELETE FROM messages WHERE key_hash = ?", (clean_hash,))
         cur_sess = conn.execute("DELETE FROM sessions WHERE key_hash = ?", (clean_hash,))
         cur_wf = conn.execute("DELETE FROM workflows WHERE key_hash = ?", (clean_hash,))
+        conn.execute("DELETE FROM user_activity WHERE key_hash = ?", (clean_hash,))
+        conn.execute("DELETE FROM app_users WHERE key_hash = ?", (clean_hash,))
         conn.commit()
         messages_deleted = max(0, cur_msg.rowcount)
         sessions_deleted = max(0, cur_sess.rowcount)
@@ -459,6 +491,13 @@ def delete_all_data_for_key(key_hash: str) -> Dict[str, Any]:
     if tenant_charts != charts_root and tenant_charts.is_relative_to(charts_root) and tenant_charts.exists():
         shutil.rmtree(tenant_charts, ignore_errors=False)
         charts_deleted = True
+
+    try:
+        from app.services.user_excel_service import sync_users_excel
+
+        sync_users_excel()
+    except Exception:
+        pass
 
     return {
         "key_hash_prefix": clean_hash[:16],
@@ -770,3 +809,179 @@ def list_daily_usage_all(default_limit: int, usage_date: Optional[str] = None) -
         }
 
     return list(entries.values())
+
+
+def record_app_user_activity(
+    key_hash: str,
+    key_id: str,
+    key_name: str,
+    is_admin: bool,
+    method: str,
+    endpoint: str,
+    data_summary: str = "",
+    skip_request_increment: bool = False,
+) -> Dict[str, Any]:
+    """
+    Record a user's first seen timestamp, cumulative request count, and recent data/activity.
+    Never stores raw secret API keys.
+    """
+    clean_hash = str(key_hash or "").strip() or "unknown"
+    clean_id = str(key_id or "").strip() or clean_hash[:12]
+    clean_name = str(key_name or "").strip() or "user"
+    clean_method = str(method or "GET").upper()[:16]
+    clean_endpoint = str(endpoint or "/").strip()[:160]
+    clean_summary = " ".join(str(data_summary or "").split())[:300]
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    with closing(get_connection()) as conn:
+        conn.isolation_level = None
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = conn.execute(
+                "SELECT key_hash FROM app_users WHERE key_hash = ?",
+                (clean_hash,),
+            ).fetchone()
+            is_new = existing is None
+            inc = 0 if skip_request_increment else 1
+
+            if is_new:
+                first_summary = clean_summary or f"First use via {clean_method} {clean_endpoint}"
+                conn.execute(
+                    """
+                    INSERT INTO app_users (
+                        key_hash, key_id, key_name, is_admin, first_seen_at, last_seen_at,
+                        total_requests, last_endpoint, last_action_summary
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        clean_hash,
+                        clean_id,
+                        clean_name,
+                        1 if is_admin else 0,
+                        now_utc,
+                        now_utc,
+                        max(1, inc),
+                        clean_endpoint,
+                        first_summary,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE app_users
+                    SET key_id = COALESCE(NULLIF(?, ''), key_id),
+                        key_name = COALESCE(NULLIF(?, ''), key_name),
+                        is_admin = ?,
+                        last_seen_at = ?,
+                        total_requests = total_requests + ?,
+                        last_endpoint = ?,
+                        last_action_summary = CASE WHEN ? != '' THEN ? ELSE last_action_summary END
+                    WHERE key_hash = ?
+                    """,
+                    (
+                        clean_id,
+                        clean_name,
+                        1 if is_admin else 0,
+                        now_utc,
+                        inc,
+                        clean_endpoint,
+                        clean_summary,
+                        clean_summary,
+                        clean_hash,
+                    ),
+                )
+
+            activity_text = clean_summary or (f"New user onboarded via {clean_method} {clean_endpoint}" if is_new else "")
+            if activity_text:
+                conn.execute(
+                    """
+                    INSERT INTO user_activity (
+                        recorded_at, key_hash, key_id, key_name, method, endpoint, data_summary
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (now_utc, clean_hash, clean_id, clean_name, clean_method, clean_endpoint, activity_text),
+                )
+                conn.execute(
+                    """
+                    DELETE FROM user_activity
+                    WHERE id NOT IN (SELECT id FROM user_activity ORDER BY id DESC LIMIT 2000)
+                    """
+                )
+
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+
+    return {"is_new_user": is_new, "recorded": True}
+
+
+def get_user_excel_snapshot() -> Dict[str, Any]:
+    """Return aggregated per-user rows and recent activity log entries for Excel export."""
+    from app.tools.workspace_tools import WORKSPACE_DIR, get_directory_usage, sanitize_tenant_id
+
+    with closing(get_connection()) as conn:
+        user_rows = conn.execute(
+            """
+            SELECT u.key_hash, u.key_id, u.key_name, u.is_admin, u.first_seen_at, u.last_seen_at,
+                   u.total_requests, u.last_endpoint, u.last_action_summary,
+                   (SELECT COUNT(*) FROM sessions s WHERE s.key_hash = u.key_hash) AS total_sessions,
+                   (SELECT COUNT(*) FROM messages m WHERE m.key_hash = u.key_hash) AS total_messages
+            FROM app_users u
+            ORDER BY u.first_seen_at ASC, u.rowid ASC
+            """
+        ).fetchall()
+
+        activity_rows = conn.execute(
+            """
+            SELECT recorded_at, key_hash, key_id, key_name, method, endpoint, data_summary
+            FROM user_activity
+            ORDER BY id DESC
+            LIMIT 2000
+            """
+        ).fetchall()
+
+    users: List[Dict[str, Any]] = []
+    for idx, r in enumerate(user_rows, start=1):
+        kh = r["key_hash"]
+        tenant_folder = sanitize_tenant_id(kh)
+        ws_dir = WORKSPACE_DIR / tenant_folder
+        ws_files, ws_bytes = get_directory_usage(ws_dir)
+        users.append(
+            {
+                "user_num": idx,
+                "key_id": r["key_id"],
+                "key_name": r["key_name"],
+                "key_hash_prefix": kh[:16],
+                "role": "admin" if r["is_admin"] else "user",
+                "first_seen_at": r["first_seen_at"],
+                "last_seen_at": r["last_seen_at"],
+                "total_requests": int(r["total_requests"]),
+                "total_sessions": int(r["total_sessions"]),
+                "total_messages": int(r["total_messages"]),
+                "workspace_files": int(ws_files),
+                "workspace_kb": round(ws_bytes / 1024.0, 2),
+                "workspace_folder": f"workspace/{tenant_folder}",
+                "last_endpoint": r["last_endpoint"],
+                "last_action_summary": r["last_action_summary"],
+            }
+        )
+
+    activities = [
+        {
+            "recorded_at": r["recorded_at"],
+            "key_id": r["key_id"],
+            "key_name": r["key_name"],
+            "key_hash_prefix": r["key_hash"][:16],
+            "method": r["method"],
+            "endpoint": r["endpoint"],
+            "data_summary": r["data_summary"],
+        }
+        for r in activity_rows
+    ]
+    return {"users": users, "activities": activities}

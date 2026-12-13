@@ -3,10 +3,12 @@ Daily Usage & Quota Routes: lets each API key inspect today's request usage,
 and lets admins view usage across all keys without exposing secrets.
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse
 
 from app.config.settings import settings
 from app.memory import memory_service
 from app.security.guard import is_admin_request, rate_limiter, verify_admin_key, verify_api_key
+from app.services.user_excel_service import sync_users_excel
 
 router = APIRouter(
     prefix="/usage",
@@ -52,3 +54,26 @@ def get_all_usage():
         "default_daily_limit": settings.default_daily_requests,
         "keys": memory_service.list_daily_usage_all(settings.default_daily_requests),
     }
+
+
+@router.get("/users", dependencies=[Depends(verify_admin_key), Depends(rate_limiter)])
+def get_recorded_users():
+    """Admin-only view of all unique users recorded in SQLite / Excel along with their usage & data."""
+    excel_path = sync_users_excel()
+    snapshot = memory_service.get_user_excel_snapshot()
+    return {
+        "excel_path": str(excel_path),
+        "total_users": len(snapshot["users"]),
+        "users": snapshot["users"],
+    }
+
+
+@router.get("/users-excel", dependencies=[Depends(verify_admin_key), Depends(rate_limiter)])
+def download_users_excel():
+    """Admin-only download of the live user records and activity Excel workbook (.xlsx)."""
+    excel_path = sync_users_excel()
+    return FileResponse(
+        str(excel_path),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename="users_activity.xlsx",
+    )

@@ -63,8 +63,9 @@ COPY --from=builder --chown=appuser:appgroup /build/.cache /app/.cache
 # Copy application source code
 COPY --chown=appuser:appgroup . .
 
-# Ensure runtime state directories exist with correct non-root permissions
-RUN mkdir -p /app/workspace /app/data /app/data/vectors /app/knowledge_base /app/reports /app/reports/charts && \
+# Ensure runtime state directories exist, pre-train shared ML model, and enforce non-root ownership
+RUN mkdir -p /app/workspace /app/data /app/data/vectors /app/data/models /app/knowledge_base /app/reports /app/reports/charts && \
+    python scripts/train_model.py && \
     chown -R appuser:appgroup /app/workspace /app/data /app/knowledge_base /app/reports /app/.cache
 
 # Drop root privileges and switch to non-root appuser

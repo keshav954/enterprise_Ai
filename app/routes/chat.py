@@ -11,6 +11,7 @@ from app.services.gemini_service import (
     list_sessions,
     send_message,
 )
+from app.services.user_excel_service import record_request_user_data
 from app.tools.company_tools import TOOLS
 from app.tools.workspace_tools import set_current_key_hash
 
@@ -37,6 +38,7 @@ def chat(request: ChatRequest, req: Request):
                 status_code=int(result["error_status"]),
                 detail=result.get("reply") or "AI service temporarily unavailable.",
             )
+        record_request_user_data(req, f"Chat ({result.get('session_id', 'new')}): {request.message[:140]}")
         return result
     except HTTPException:
         raise
