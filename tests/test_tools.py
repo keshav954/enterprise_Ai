@@ -22,7 +22,7 @@ def test_sensitive_file_protection():
 
 
 def test_tools_aggregation():
-    assert len(TOOLS) == 37
+    assert len(TOOLS) == 39
     tool_names = [tool.__name__ for tool in TOOLS]
     assert "approve_task_step" not in tool_names
     assert "get_company_info" in tool_names

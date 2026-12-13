@@ -77,7 +77,7 @@ def test_proxy_launchers_gitignore_and_docs_consistency():
     assert "keshav-sudo" not in readme
     assert "AUDIT.md" not in readme
     assert "approve_task_step" not in readme
-    assert "Complete 37-Tool Registry" in readme
+    assert "Complete 39-Tool Registry" in readme
 
 
 def test_nginx_https_docs_and_ci_config():

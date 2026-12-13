@@ -19,8 +19,8 @@ def test_tools_endpoint():
     assert response.status_code == 200
     data = response.json()
     assert "total_tools" in data
-    assert data["total_tools"] == 37
-    assert len(data["tools"]) == 37
+    assert data["total_tools"] == 39
+    assert len(data["tools"]) == 39
 
 
 def test_sessions_endpoint():

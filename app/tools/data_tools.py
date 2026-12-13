@@ -344,3 +344,67 @@ def generate_analysis_report(filename: str, title: str, findings: str) -> str:
     report_path.write_text(report_text, encoding="utf-8")
     return f"Report successfully generated and saved to: `reports/{report_filename}`."
 
+
+def predict_task_delay(
+    department: str,
+    priority: str,
+    budget: float,
+    estimated_hours: float = 40.0,
+    team_size: int = 3,
+    dependencies_count: int = 1,
+    complexity_score: float = 5.0,
+    completion_pct: float = 0.0,
+) -> str:
+    """
+    Predict expected schedule delay (in days) and risk level for an enterprise task
+    using the trained scikit-learn RandomForestRegressor model.
+    """
+    from app.services.ml_service import predict_delay
+
+    try:
+        res = predict_delay(
+            department=department,
+            priority=priority,
+            budget=budget,
+            estimated_hours=estimated_hours,
+            team_size=team_size,
+            dependencies_count=dependencies_count,
+            complexity_score=complexity_score,
+            completion_pct=completion_pct,
+        )
+    except FileNotFoundError as exc:
+        return str(exc)
+    except Exception as exc:
+        return f"Prediction failed: {exc}"
+
+    metrics = res.get("model_metrics") or {}
+    return (
+        f"### Task Delay Prediction ({res['model_type']})\n"
+        f"- **Predicted Delay:** {res['predicted_days_delayed']} day(s)\n"
+        f"- **Schedule Risk Level:** **{res['risk_level']}**\n"
+        f"- **Model Validation:** Test MAE = {metrics.get('test_mae', 'n/a')} days | "
+        f"Test R² = {metrics.get('test_r2', 'n/a')}"
+    )
+
+
+def get_ml_model_status() -> str:
+    """
+    Check whether the predictive ML task-delay model is trained and inspect its evaluation metrics.
+    """
+    from app.services.ml_service import get_model_info
+
+    info = get_model_info()
+    if not info.get("trained"):
+        return info.get("message", "No trained ML model found.")
+
+    metrics = info.get("metrics") or {}
+    return (
+        f"### Predictive ML Model Status\n"
+        f"- **Model Type:** {info.get('model_type')}\n"
+        f"- **Target:** `{info.get('target')}`\n"
+        f"- **Dataset:** `{info.get('dataset')}` ({info.get('dataset_rows')} rows)\n"
+        f"- **Cross-Validation (5-fold):** R² = {metrics.get('cv_r2_mean')} | MAE = {metrics.get('cv_mae_mean')} days\n"
+        f"- **Held-Out Test:** R² = {metrics.get('test_r2')} | MAE = {metrics.get('test_mae')} days | RMSE = {metrics.get('test_rmse')} days\n"
+        f"- **Trained At:** {info.get('trained_at')}"
+    )
+

@@ -88,7 +88,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 
 ---
 
-## 🛠️ Complete 37-Tool Registry
+## 🛠️ Complete 39-Tool Registry
 
 | Suite | Count | Tools |
 |---|---|---|
@@ -98,7 +98,7 @@ A production-ready, multidomain agentic AI platform that serves as a general-pur
 | **Search & Discovery** | 4 | `search_workspace_files`, `search_text_in_workspace`, `search_workspace_text`, `find_workspace_files` |
 | **Code Intelligence** | 4 | `read_multiple_workspace_files`, `read_workspace_lines`, `replace_text_in_file`, `list_python_files` |
 | **Knowledge Base (RAG)** | 3 | `search_knowledge_base`, `rebuild_knowledge_base`, `compare_documents` |
-| **AI Data Analyst** | 5 | `analyze_csv_file`, `analyze_excel_file`, `calculate_data_summary`, `create_data_chart`, `generate_analysis_report` |
+| **AI Data Analyst & ML** | 7 | `analyze_csv_file`, `analyze_excel_file`, `calculate_data_summary`, `create_data_chart`, `generate_analysis_report`, `predict_task_delay`, `get_ml_model_status` |
 | **Workflow & Verification** | 6 | `create_task_plan`, `get_task_status`, `request_task_approval`, `verify_task_result`, `run_project_tests`, `summarize_test_failures` |
 
 ---
@@ -158,7 +158,7 @@ Open your browser to:
 | `GET` | `/chat/{session_id}/history` | Retrieve full message thread for session |
 | `DELETE` | `/chat/{session_id}` | Clear and reset a chat session |
 | `GET` | `/sessions` | List all active and stored session IDs |
-| `GET` | `/tools` | List all 37 registered tools and schema descriptions |
+| `GET` | `/tools` | List all 39 registered tools and schema descriptions |
 
 ### Knowledge Base & RAG Management
 | Method | Endpoint | Description |
@@ -177,6 +177,9 @@ Open your browser to:
 | `GET` | `/analytics/reports` | List generated reports and Plotly charts |
 | `GET` | `/analytics/reports/{file}` | Download or view Markdown executive report |
 | `GET` | `/analytics/charts/{file}` | Serve interactive Plotly HTML chart |
+| `GET` | `/analytics/model-info` | Return trained ML task-delay model status and metrics |
+| `POST` | `/analytics/train` | **[Admin Only]** Train or retrain the task-delay scikit-learn model |
+| `POST` | `/analytics/predict-delay` | Predict expected task delay (days) and schedule risk tier |
 
 ### Workflows & Agentic Orchestration
 | Method | Endpoint | Description |

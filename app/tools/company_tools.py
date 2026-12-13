@@ -15,6 +15,8 @@ from app.tools.data_tools import (
     calculate_data_summary,
     create_data_chart,
     generate_analysis_report,
+    get_ml_model_status,
+    predict_task_delay,
 )
 from app.tools.search_tools import (
     find_workspace_files,
@@ -97,12 +99,14 @@ TOOLS = [
     rebuild_knowledge_base,
     compare_documents,
 
-    # AI Data Analyst Suite (CSV / Excel / Visual Charts)
+    # AI Data Analyst & Predictive ML Suite (CSV / Excel / Visual Charts / Delay Prediction)
     analyze_csv_file,
     analyze_excel_file,
     calculate_data_summary,
     create_data_chart,
     generate_analysis_report,
+    predict_task_delay,
+    get_ml_model_status,
 
     # AI Workflows (Plan -> Execute -> Verify) & Developer Suite
     # Note: Human approval decisions are restricted to HTTP /workflows endpoints only.
