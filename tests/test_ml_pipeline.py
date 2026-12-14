@@ -18,6 +18,7 @@ def _isolate_ml_dir(monkeypatch, tmp_path):
     reset_rate_limits()
     model_dir = tmp_path / "models"
     monkeypatch.setattr(ml_service, "MODEL_DIR", model_dir)
+    monkeypatch.setattr(ml_service, "KAGGLE_DATASET_PATH", tmp_path / "no_kaggle.csv")
     monkeypatch.setattr(ml_service, "_cached_bundle", None)
     monkeypatch.setattr(ml_service, "_cached_mtime", None)
     return model_dir
