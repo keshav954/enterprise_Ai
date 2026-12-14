@@ -45,6 +45,7 @@ data/backups/
 data/chroma/
 data/vectors/
 data/models/
+data/datasets/
 
 # Archives & editor swap files
 *.zip
