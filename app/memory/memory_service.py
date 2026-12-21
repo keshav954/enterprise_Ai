@@ -193,6 +193,37 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_user_activity_key_hash ON user_activity(key_hash);
         """)
 
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                full_name TEXT NOT NULL,
+                email TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                tenant_hash TEXT UNIQUE NOT NULL,
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                last_login_at DATETIME
+            );
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_user_accounts_email ON user_accounts(email);
+        """)
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                token_hash TEXT UNIQUE NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                expires_at TEXT NOT NULL,
+                revoked_at DATETIME,
+                FOREIGN KEY (user_id) REFERENCES user_accounts(id) ON DELETE CASCADE
+            );
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_user_sessions_token_hash ON user_sessions(token_hash);
+        """)
+
         conn.commit()
 
 
@@ -441,6 +472,11 @@ def delete_all_data_for_key(key_hash: str) -> Dict[str, Any]:
         cur_wf = conn.execute("DELETE FROM workflows WHERE key_hash = ?", (clean_hash,))
         conn.execute("DELETE FROM user_activity WHERE key_hash = ?", (clean_hash,))
         conn.execute("DELETE FROM app_users WHERE key_hash = ?", (clean_hash,))
+        conn.execute(
+            "DELETE FROM user_sessions WHERE user_id IN (SELECT id FROM user_accounts WHERE tenant_hash = ?)",
+            (clean_hash,),
+        )
+        conn.execute("DELETE FROM user_accounts WHERE tenant_hash = ?", (clean_hash,))
         conn.commit()
         messages_deleted = max(0, cur_msg.rowcount)
         sessions_deleted = max(0, cur_sess.rowcount)
@@ -622,6 +658,193 @@ def has_active_db_keys() -> bool:
     with closing(get_connection()) as conn:
         row = conn.execute("SELECT 1 FROM api_keys WHERE revoked_at IS NULL LIMIT 1").fetchone()
     return row is not None
+
+
+_PBKDF2_ITERATIONS = 310_000
+_USER_SESSION_TTL_DAYS = 30
+
+
+def hash_password(password: str) -> str:
+    """Hash a plaintext password using PBKDF2-HMAC-SHA256 with a random 16-byte salt."""
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${_PBKDF2_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password: str, encoded_hash: str) -> bool:
+    """Verify a plaintext password against a stored PBKDF2-HMAC-SHA256 hash in constant time."""
+    try:
+        scheme, iter_str, salt_hex, digest_hex = str(encoded_hash or "").split("$", 3)
+        if scheme != "pbkdf2_sha256":
+            return False
+        iterations = int(iter_str)
+        if iterations < 100_000:
+            return False
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(digest_hex)
+    except Exception:
+        return False
+    candidate = hashlib.pbkdf2_hmac("sha256", str(password or "").encode("utf-8"), salt, iterations)
+    return secrets.compare_digest(candidate, expected)
+
+
+def _issue_user_session(conn: sqlite3.Connection, user_id: int) -> str:
+    """Create and persist a hashed portal session token for user_id, returning the raw token once."""
+    raw_token = f"eai_usr_{secrets.token_urlsafe(32)}"
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=_USER_SESSION_TTL_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        """
+        INSERT INTO user_sessions (user_id, token_hash, expires_at)
+        VALUES (?, ?, ?)
+        """,
+        (int(user_id), token_hash, expires_at),
+    )
+    return raw_token
+
+
+def create_user_account(full_name: str, email: str, password: str) -> Dict[str, Any]:
+    """Create a portal user account and initial session token, returning user profile + access_token."""
+    clean_name = " ".join(str(full_name or "").split())
+    clean_email = str(email or "").strip().lower()
+    if len(clean_name) < 2:
+        raise ValueError("Full name must be at least 2 characters.")
+    if not clean_email or "@" not in clean_email:
+        raise ValueError("A valid email address is required.")
+    if len(str(password or "")) < 8:
+        raise ValueError("Password must be at least 8 characters long.")
+
+    password_hash = hash_password(password)
+    tenant_hash = secrets.token_hex(32)
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    with closing(get_connection()) as conn:
+        existing = conn.execute(
+            "SELECT id FROM user_accounts WHERE email = ?",
+            (clean_email,),
+        ).fetchone()
+        if existing is not None:
+            raise ValueError("email_exists")
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO user_accounts (full_name, email, password_hash, tenant_hash, is_admin, last_login_at)
+                VALUES (?, ?, ?, ?, 0, ?)
+                """,
+                (clean_name, clean_email, password_hash, tenant_hash, now_iso),
+            )
+            user_id = int(cur.lastrowid)
+            access_token = _issue_user_session(conn, user_id)
+            conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("email_exists") from exc
+
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": user_id,
+            "full_name": clean_name,
+            "email": clean_email,
+            "is_admin": False,
+            "tenant_hash": tenant_hash,
+        },
+    }
+
+
+def authenticate_user_account(email: str, password: str) -> Optional[Dict[str, Any]]:
+    """Verify email/password and issue a fresh portal session token sharing the user's persistent tenant_hash."""
+    clean_email = str(email or "").strip().lower()
+    if not clean_email or not password:
+        return None
+
+    with closing(get_connection()) as conn:
+        row = conn.execute(
+            """
+            SELECT id, full_name, email, password_hash, tenant_hash, is_admin
+            FROM user_accounts
+            WHERE email = ?
+            """,
+            (clean_email,),
+        ).fetchone()
+        if row is None or not verify_password(password, row["password_hash"]):
+            return None
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        conn.execute(
+            "UPDATE user_accounts SET last_login_at = ? WHERE id = ?",
+            (now_iso, int(row["id"])),
+        )
+        access_token = _issue_user_session(conn, int(row["id"]))
+        conn.commit()
+
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": int(row["id"]),
+            "full_name": row["full_name"],
+            "email": row["email"],
+            "is_admin": bool(row["is_admin"]),
+            "tenant_hash": row["tenant_hash"],
+        },
+    }
+
+
+def get_active_user_session_by_hash(token_hash: str) -> Optional[Dict[str, Any]]:
+    """Look up an active, non-expired portal user session by SHA-256 token hash."""
+    clean_hash = str(token_hash or "").strip().lower()
+    if not clean_hash:
+        return None
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    with closing(get_connection()) as conn:
+        row = conn.execute(
+            """
+            SELECT
+                s.id AS session_id,
+                u.id AS user_id,
+                u.full_name,
+                u.email,
+                u.tenant_hash,
+                u.is_admin,
+                s.expires_at
+            FROM user_sessions s
+            JOIN user_accounts u ON u.id = s.user_id
+            WHERE s.token_hash = ?
+              AND s.revoked_at IS NULL
+              AND s.expires_at > ?
+            """,
+            (clean_hash, now_iso),
+        ).fetchone()
+    if row is None:
+        return None
+    return {
+        "session_id": int(row["session_id"]),
+        "user_id": int(row["user_id"]),
+        "full_name": row["full_name"],
+        "email": row["email"],
+        "tenant_hash": row["tenant_hash"],
+        "is_admin": bool(row["is_admin"]),
+        "expires_at": row["expires_at"],
+    }
+
+
+def revoke_user_session_by_hash(token_hash: str) -> bool:
+    """Revoke an active portal session token cleanly on Sign Out."""
+    clean_hash = str(token_hash or "").strip().lower()
+    if not clean_hash:
+        return False
+    with closing(get_connection()) as conn:
+        cur = conn.execute(
+            """
+            UPDATE user_sessions
+            SET revoked_at = CURRENT_TIMESTAMP
+            WHERE token_hash = ? AND revoked_at IS NULL
+            """,
+            (clean_hash,),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def check_db_health() -> bool:

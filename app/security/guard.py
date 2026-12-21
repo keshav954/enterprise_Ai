@@ -158,11 +158,10 @@ async def verify_api_key(
     authorization: Optional[str] = Header(None, alias="Authorization"),
 ) -> str:
     """
-    Validates API authorization key using constant-time comparison.
-    Requires header: 'Authorization: Bearer <key>'
-    Accepts keys configured in APP_API_KEY, API_AUTH_TOKEN, and APP_ADMIN_KEYS.
-    If settings.env == 'production' and no keys are configured, raises RuntimeError.
-    Stores the caller's sha256 key hash in request.state.key_hash for session isolation.
+    Validates API authorization key or portal session token using constant-time comparison.
+    Requires header: 'Authorization: Bearer <key_or_session_token>'
+    Accepts keys configured in APP_API_KEY, API_AUTH_TOKEN, APP_ADMIN_KEYS, managed CLI keys,
+    and portal user session tokens ('eai_usr_...').
     """
     valid_keys = settings.all_api_keys
     has_db_keys = _has_db_keys()
@@ -172,12 +171,77 @@ async def verify_api_key(
     if is_production and not valid_keys and not has_db_keys:
         raise RuntimeError("Production mode requires APP_API_KEY or managed DB keys to be configured.")
 
+    provided_key = ""
+    if authorization and len(authorization) >= 7 and authorization[:7].lower() == "bearer ":
+        provided_key = authorization[7:].strip()
+
+    def _resolve_user_session(token: str) -> Optional[dict]:
+        if not token:
+            return None
+        try:
+            t_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+            return memory_service.get_active_user_session_by_hash(t_hash)
+        except Exception:
+            return None
+
+    def _apply_user_session_context(user_sess: dict) -> str:
+        tenant_hash = user_sess["tenant_hash"]
+        daily_limit = settings.default_daily_requests
+        is_admin = bool(user_sess.get("is_admin"))
+        key_id = f"user:{user_sess['user_id']}"
+        key_name = f"{user_sess['full_name']} ({user_sess['email']})"
+
+        request.state.key_hash = tenant_hash
+        request.state.key_id = key_id
+        request.state.key_name = key_name
+        request.state.daily_limit = daily_limit
+        request.state.api_key = provided_key
+        request.state.is_admin = is_admin
+        request.state.user_account = {
+            "id": user_sess["user_id"],
+            "full_name": user_sess["full_name"],
+            "email": user_sess["email"],
+        }
+        set_current_key_hash(tenant_hash)
+        set_current_admin(is_admin)
+        _enforce_daily_quota(request, tenant_hash, key_id, key_name, daily_limit)
+        if not getattr(request.state, "_user_recorded_this_req", False):
+            request.state._user_recorded_this_req = True
+            record_user_usage(
+                key_hash=tenant_hash,
+                key_id=key_id,
+                key_name=key_name,
+                is_admin=is_admin,
+                method=request.method,
+                endpoint=request.url.path,
+            )
+        return tenant_hash
+
+    client_ip = request.client.host if request.client else "unknown"
+
+    def _record_auth_failure_and_raise(status_detail: str) -> None:
+        auth_limit = settings.effective_rate_limit
+        if auth_limit > 0:
+            _check_and_consume_limits(f"auth_fail:{client_ip}", [(auth_limit, _auth_failure_limits)])
+        raise HTTPException(
+            status_code=401,
+            detail=status_detail,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     if not valid_keys and not has_db_keys:
         if env != "development":
             raise HTTPException(
                 status_code=500,
                 detail=f"Open access is forbidden in '{settings.env}' mode without APP_API_KEY.",
             )
+        if provided_key:
+            user_sess = _resolve_user_session(provided_key)
+            if user_sess is not None:
+                return _apply_user_session_context(user_sess)
+            if provided_key.startswith("eai_usr_"):
+                _record_auth_failure_and_raise("Unauthorized: Session expired or signed out. Please sign in again.")
+
         # Development mode without keys configured: allow open access with default dev hash
         dev_hash = "dev_default"
         daily_limit = settings.default_daily_requests
@@ -201,18 +265,6 @@ async def verify_api_key(
             )
         return dev_hash
 
-    client_ip = request.client.host if request.client else "unknown"
-
-    def _record_auth_failure_and_raise(status_detail: str) -> None:
-        auth_limit = settings.effective_rate_limit
-        if auth_limit > 0:
-            _check_and_consume_limits(f"auth_fail:{client_ip}", [(auth_limit, _auth_failure_limits)])
-        raise HTTPException(
-            status_code=401,
-            detail=status_detail,
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
     if not authorization or len(authorization) < 7 or authorization[:7].lower() != "bearer ":
         logger.warning(
             "Security event: Missing or malformed Authorization header from IP %s on %s %s",
@@ -225,15 +277,20 @@ async def verify_api_key(
             "Unauthorized: Missing or invalid Authorization header. Expected 'Bearer <key>'."
         )
 
-    provided_key = authorization[7:].strip()
     matched_env = any(secrets.compare_digest(provided_key, vk) for vk in valid_keys)
     key_hash = hashlib.sha256(provided_key.encode("utf-8")).hexdigest()
     db_record = None
+    user_sess = None
     if not matched_env and provided_key:
         try:
             db_record = memory_service.get_active_api_key_by_hash(key_hash)
         except Exception:
             db_record = None
+        if db_record is None:
+            user_sess = _resolve_user_session(provided_key)
+
+    if user_sess is not None:
+        return _apply_user_session_context(user_sess)
 
     if not matched_env and db_record is None:
         logger.warning(
@@ -311,6 +368,14 @@ def reset_rate_limits():
         _rate_limits.clear()
         _heavy_rate_limits.clear()
         _auth_failure_limits.clear()
+
+
+def consume_auth_failure_limit(request: Request) -> None:
+    """Enforce brute-force throttling per client IP after failed sign-in attempts."""
+    client_ip = request.client.host if request.client else "unknown"
+    auth_limit = settings.effective_rate_limit
+    if auth_limit > 0:
+        _check_and_consume_limits(f"auth_fail:{client_ip}", [(auth_limit, _auth_failure_limits)])
 
 
 def _caller_id(request: Request) -> str:

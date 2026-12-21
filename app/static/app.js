@@ -9,9 +9,56 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
+  const API_KEY_STORAGE_KEY = 'enterprise_ai_api_key';
+  const API_KEY_REMEMBER_KEY = 'enterprise_ai_remember_key';
+  const USER_PROFILE_STORAGE_KEY = 'enterprise_ai_user_profile';
+
+  function loadStoredUserProfile() {
+    try {
+      const raw = sessionStorage.getItem(USER_PROFILE_STORAGE_KEY) || localStorage.getItem(USER_PROFILE_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function normalizeApiKeyInput(raw) {
+    let cleaned = String(raw || '').trim();
+    if (!cleaned) return '';
+    cleaned = cleaned.replace(/^export\s+/i, '').trim();
+    if (/^APP_API_KEY\s*=/i.test(cleaned)) {
+      cleaned = cleaned.replace(/^APP_API_KEY\s*=/i, '').trim();
+    }
+    cleaned = cleaned.replace(/^Authorization\s*:\s*/i, '').trim();
+    cleaned = cleaned.replace(/^Bearer\s+/i, '').trim();
+    if (
+      (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'"))
+    ) {
+      cleaned = cleaned.slice(1, -1).trim();
+    }
+    return cleaned;
+  }
+
+  function loadStoredApiKey() {
+    try {
+      const fromSession = normalizeApiKeyInput(sessionStorage.getItem(API_KEY_STORAGE_KEY) || '');
+      if (fromSession) return fromSession;
+      const fromLocal = normalizeApiKeyInput(localStorage.getItem(API_KEY_STORAGE_KEY) || '');
+      if (fromLocal) {
+        sessionStorage.setItem(API_KEY_STORAGE_KEY, fromLocal);
+      }
+      return fromLocal;
+    } catch (_err) {
+      return '';
+    }
+  }
+
   // --- Global State ---
   const state = {
-    apiKey: sessionStorage.getItem('enterprise_ai_api_key') || '',
+    apiKey: loadStoredApiKey(),
     currentScreen: 'home',
     sessionId: getOrGenerateSessionId(),
     activeTaskQuestion: '',
@@ -25,6 +72,11 @@ document.addEventListener('DOMContentLoaded', () => {
     sessions: [],
     isAdmin: false,
     authRequired: false,
+    allowSignup: true,
+    user: loadStoredUserProfile(),
+    isVerifyingApiKey: false,
+    dashboardLoadSeq: 0,
+    lastAuthPromptAt: 0,
     theme: localStorage.getItem('enterprise_ai_theme') || 'light',
     isTaskRunning: false,
     taskRequestSeq: 0,
@@ -41,15 +93,35 @@ document.addEventListener('DOMContentLoaded', () => {
   const statusText = document.getElementById('status-text');
   const btnThemeToggle = document.getElementById('btn-theme-toggle');
   const btnUserAvatar = document.getElementById('btn-user-avatar');
+  const userAvatarBadge = document.getElementById('user-avatar-badge');
   const userKeySnippet = document.getElementById('user-key-snippet');
   const toastContainer = document.getElementById('toast-container');
 
   // --- DOM Elements: Modal ---
   const apiKeyPromptModal = document.getElementById('api-key-prompt-modal');
+  const modalSignedInBanner = document.getElementById('modal-signed-in-banner');
+  const modalSignedInText = document.getElementById('modal-signed-in-text');
+  const authTabButtons = document.querySelectorAll('[data-auth-tab]');
+  const authPanelSignIn = document.getElementById('auth-panel-signin');
+  const authPanelSignUp = document.getElementById('auth-panel-signup');
+  const authPanelApiKey = document.getElementById('auth-panel-apikey');
+  const signInEmailInput = document.getElementById('signin-email-input');
+  const signInPasswordInput = document.getElementById('signin-password-input');
+  const btnToggleSignInPw = document.getElementById('btn-toggle-signin-pw');
+  const btnModalSignIn = document.getElementById('btn-modal-signin');
+  const modalSignUpDisabledNote = document.getElementById('modal-signup-disabled-note');
+  const signUpNameInput = document.getElementById('signup-name-input');
+  const signUpEmailInput = document.getElementById('signup-email-input');
+  const signUpPasswordInput = document.getElementById('signup-password-input');
+  const signUpConfirmInput = document.getElementById('signup-confirm-input');
+  const btnToggleSignUpPw = document.getElementById('btn-toggle-signup-pw');
+  const btnModalSignUp = document.getElementById('btn-modal-signup');
   const promptApiKeyInput = document.getElementById('prompt-api-key-input');
+  const rememberApiKeyCheckbox = document.getElementById('remember-api-key-checkbox');
   const btnSavePromptKey = document.getElementById('btn-save-prompt-key');
   const btnCloseApiKeyPrompt = document.getElementById('btn-close-api-key-prompt');
   const btnCancelApiKey = document.getElementById('btn-cancel-api-key');
+  const btnClearApiKey = document.getElementById('btn-clear-api-key');
   const btnToggleKeyVisibility = document.getElementById('btn-toggle-key-visibility');
   const modalApiKeyError = document.getElementById('modal-api-key-error');
 
@@ -126,23 +198,85 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function setApiKey(key) {
-    state.apiKey = (key || '').trim();
-    if (state.apiKey) {
-      sessionStorage.setItem('enterprise_ai_api_key', state.apiKey);
-    } else {
-      sessionStorage.removeItem('enterprise_ai_api_key');
+  function shouldRememberApiKey() {
+    if (rememberApiKeyCheckbox) return Boolean(rememberApiKeyCheckbox.checked);
+    try {
+      return localStorage.getItem(API_KEY_REMEMBER_KEY) !== 'false';
+    } catch (_err) {
+      return true;
+    }
+  }
+
+  function setUserProfile(userObj, remember = shouldRememberApiKey()) {
+    state.user = userObj && typeof userObj === 'object' ? userObj : null;
+    try {
+      if (state.user) {
+        const serialized = JSON.stringify(state.user);
+        sessionStorage.setItem(USER_PROFILE_STORAGE_KEY, serialized);
+        if (remember) {
+          localStorage.setItem(USER_PROFILE_STORAGE_KEY, serialized);
+        } else {
+          localStorage.removeItem(USER_PROFILE_STORAGE_KEY);
+        }
+      } else {
+        sessionStorage.removeItem(USER_PROFILE_STORAGE_KEY);
+        localStorage.removeItem(USER_PROFILE_STORAGE_KEY);
+      }
+    } catch (_err) {
+      // Ignore storage quota / private mode restrictions cleanly
+    }
+    updateKeyDisplay();
+  }
+
+  function setApiKey(key, remember = shouldRememberApiKey()) {
+    state.apiKey = normalizeApiKeyInput(key);
+    try {
+      if (state.apiKey) {
+        sessionStorage.setItem(API_KEY_STORAGE_KEY, state.apiKey);
+        if (remember) {
+          localStorage.setItem(API_KEY_STORAGE_KEY, state.apiKey);
+          localStorage.setItem(API_KEY_REMEMBER_KEY, 'true');
+        } else {
+          localStorage.removeItem(API_KEY_STORAGE_KEY);
+          localStorage.setItem(API_KEY_REMEMBER_KEY, 'false');
+        }
+      } else {
+        sessionStorage.removeItem(API_KEY_STORAGE_KEY);
+        localStorage.removeItem(API_KEY_STORAGE_KEY);
+        setUserProfile(null, remember);
+      }
+    } catch (_err) {
+      // Ignore storage quota / private mode restrictions cleanly
     }
     updateKeyDisplay();
   }
 
   function updateKeyDisplay() {
     if (!userKeySnippet) return;
+    if (state.user && state.user.full_name) {
+      const parts = String(state.user.full_name).trim().split(/\s+/);
+      const firstName = parts[0] || state.user.email || 'Account';
+      const initials = parts.slice(0, 2).map(p => p.charAt(0).toUpperCase()).join('') || 'U';
+      if (userAvatarBadge) userAvatarBadge.textContent = initials;
+      userKeySnippet.textContent = firstName.slice(0, 14);
+      if (btnUserAvatar) {
+        btnUserAvatar.setAttribute('title', `Signed in as ${state.user.full_name} (${state.user.email || ''})`);
+      }
+      return;
+    }
     if (state.apiKey) {
+      if (userAvatarBadge) userAvatarBadge.textContent = 'Key';
       const lastFour = state.apiKey.slice(-4);
       userKeySnippet.textContent = '...' + lastFour;
+      if (btnUserAvatar) {
+        btnUserAvatar.setAttribute('title', 'Connected with Server API Key (click to switch account or sign out)');
+      }
     } else {
-      userKeySnippet.textContent = '...anon';
+      if (userAvatarBadge) userAvatarBadge.textContent = 'Auth';
+      userKeySnippet.textContent = 'Sign In';
+      if (btnUserAvatar) {
+        btnUserAvatar.setAttribute('title', 'Sign In, Sign Up, or connect with API Key');
+      }
     }
   }
 
@@ -155,6 +289,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function apiFetch(url, options = {}) {
+    const requestKey = state.apiKey;
     const finalOptions = {
       ...options,
       headers: getAuthHeaders(options.headers || {})
@@ -164,9 +299,14 @@ document.addEventListener('DOMContentLoaded', () => {
       const response = await fetch(url, finalOptions);
 
       if (response.status === 401) {
+        // Ignore stale 401s from requests fired before the user saved a new key or mid-verification
+        if (state.isVerifyingApiKey || state.apiKey !== requestKey) {
+          return { ok: false, status: 401, data: null };
+        }
         setApiKey('');
         const modalAlreadyOpen = apiKeyPromptModal && !apiKeyPromptModal.classList.contains('hidden');
-        if (!modalAlreadyOpen) {
+        const recentlyPrompted = Date.now() - state.lastAuthPromptAt < 1000;
+        if (!modalAlreadyOpen && !recentlyPrompted) {
           showToast('Authentication required (401). Please enter your API key.', 'toast-error');
           openApiKeyModal();
         }
@@ -285,23 +425,85 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --- Modal Management ---
-  function openApiKeyModal() {
-    if (apiKeyPromptModal) {
-      promptApiKeyInput.value = state.apiKey;
-      promptApiKeyInput.type = 'password';
-      if (btnToggleKeyVisibility) {
-        btnToggleKeyVisibility.textContent = 'Show';
-      }
+  function switchModalAuthTab(mode) {
+    const target = mode === 'signup' || mode === 'apikey' ? mode : 'signin';
+    if (modalApiKeyError) {
       modalApiKeyError.classList.add('hidden');
+    }
+    authTabButtons.forEach(btn => {
+      const active = btn.getAttribute('data-auth-tab') === target;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    if (authPanelSignIn) authPanelSignIn.classList.toggle('hidden', target !== 'signin');
+    if (authPanelSignUp) authPanelSignUp.classList.toggle('hidden', target !== 'signup');
+    if (authPanelApiKey) authPanelApiKey.classList.toggle('hidden', target !== 'apikey');
+  }
+
+  function openApiKeyModal(preferredTab = null) {
+    if (apiKeyPromptModal) {
+      if (promptApiKeyInput) {
+        promptApiKeyInput.value = state.user ? '' : state.apiKey;
+        promptApiKeyInput.type = 'password';
+      }
+      if (signInPasswordInput) signInPasswordInput.type = 'password';
+      if (signUpPasswordInput) signUpPasswordInput.type = 'password';
+      if (btnToggleKeyVisibility) btnToggleKeyVisibility.textContent = 'Show';
+      if (btnToggleSignInPw) btnToggleSignInPw.textContent = 'Show';
+      if (btnToggleSignUpPw) btnToggleSignUpPw.textContent = 'Show';
+
+      if (rememberApiKeyCheckbox) {
+        try {
+          rememberApiKeyCheckbox.checked = localStorage.getItem(API_KEY_REMEMBER_KEY) !== 'false';
+        } catch (_err) {
+          rememberApiKeyCheckbox.checked = true;
+        }
+      }
+      if (modalApiKeyError) {
+        modalApiKeyError.classList.add('hidden');
+      }
+
+      if (modalSignedInBanner && modalSignedInText) {
+        if (state.apiKey && state.user && state.user.full_name) {
+          modalSignedInText.textContent = `${state.user.full_name} (${state.user.email || ''})`;
+          modalSignedInBanner.classList.remove('hidden');
+        } else if (state.apiKey) {
+          modalSignedInText.textContent = `Connected via Server API Key (...${state.apiKey.slice(-4)})`;
+          modalSignedInBanner.classList.remove('hidden');
+        } else {
+          modalSignedInBanner.classList.add('hidden');
+        }
+      }
+
+      if (modalSignUpDisabledNote && btnModalSignUp) {
+        const allowSignup = state.allowSignup !== false;
+        modalSignUpDisabledNote.classList.toggle('hidden', allowSignup);
+        btnModalSignUp.disabled = !allowSignup;
+      }
+
+      const defaultTab = preferredTab || (state.apiKey && !state.user ? 'apikey' : 'signin');
+      switchModalAuthTab(defaultTab);
+
       const mustAuthenticate = Boolean(state.authRequired && !state.apiKey);
+      if (btnClearApiKey) {
+        btnClearApiKey.textContent = state.user ? 'Sign Out' : 'Clear Key';
+        btnClearApiKey.classList.toggle('hidden', !state.apiKey);
+      }
       if (btnCancelApiKey) {
         btnCancelApiKey.classList.toggle('hidden', mustAuthenticate);
       }
       if (btnCloseApiKeyPrompt) {
         btnCloseApiKeyPrompt.classList.toggle('hidden', mustAuthenticate);
       }
+      state.lastAuthPromptAt = Date.now();
       apiKeyPromptModal.classList.remove('hidden');
-      promptApiKeyInput.focus();
+      if (defaultTab === 'apikey' && promptApiKeyInput) {
+        promptApiKeyInput.focus();
+      } else if (defaultTab === 'signup' && signUpNameInput) {
+        signUpNameInput.focus();
+      } else if (signInEmailInput) {
+        signInEmailInput.focus();
+      }
     }
   }
 
@@ -516,17 +718,41 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnUserAvatar) {
-      btnUserAvatar.addEventListener('click', openApiKeyModal);
+      btnUserAvatar.addEventListener('click', () => openApiKeyModal());
     }
 
     if (btnCloseApiKeyPrompt) {
       btnCloseApiKeyPrompt.addEventListener('click', closeApiKeyModal);
     }
 
+    authTabButtons.forEach(btn => {
+      btn.addEventListener('click', () => {
+        switchModalAuthTab(btn.getAttribute('data-auth-tab'));
+      });
+    });
+
+    function bindModalPasswordToggle(btn, input) {
+      if (!btn || !input) return;
+      btn.addEventListener('click', () => {
+        if (input.type === 'password') {
+          input.type = 'text';
+          btn.textContent = 'Hide';
+        } else {
+          input.type = 'password';
+          btn.textContent = 'Show';
+        }
+      });
+    }
+
+    bindModalPasswordToggle(btnToggleSignInPw, signInPasswordInput);
+    bindModalPasswordToggle(btnToggleSignUpPw, signUpPasswordInput);
+    bindModalPasswordToggle(btnToggleKeyVisibility, promptApiKeyInput);
+
     if (btnCancelApiKey) {
       btnCancelApiKey.addEventListener('click', () => {
         if (!state.authRequired) {
           const hadKey = Boolean(state.apiKey);
+          setUserProfile(null);
           setApiKey('');
           closeApiKeyModal();
           if (hadKey) {
@@ -537,21 +763,186 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
 
-    if (btnToggleKeyVisibility && promptApiKeyInput) {
-      btnToggleKeyVisibility.addEventListener('click', () => {
-        if (promptApiKeyInput.type === 'password') {
-          promptApiKeyInput.type = 'text';
-          btnToggleKeyVisibility.textContent = 'Hide';
+    if (btnClearApiKey) {
+      btnClearApiKey.addEventListener('click', async () => {
+        const currentToken = state.apiKey;
+        if (currentToken && currentToken.startsWith('eai_usr_')) {
+          try {
+            await fetch('/auth/logout', {
+              method: 'POST',
+              headers: { 'Authorization': 'Bearer ' + currentToken }
+            });
+          } catch (_err) {
+            // proceed clearing local credentials cleanly
+          }
+        }
+        setUserProfile(null);
+        setApiKey('');
+        if (promptApiKeyInput) promptApiKeyInput.value = '';
+        if (signInPasswordInput) signInPasswordInput.value = '';
+        if (modalApiKeyError) modalApiKeyError.classList.add('hidden');
+        if (!state.authRequired) {
+          closeApiKeyModal();
+          showToast('Signed out. Switched to anonymous mode.', 'toast-info');
+          loadDashboardData();
         } else {
-          promptApiKeyInput.type = 'password';
-          btnToggleKeyVisibility.textContent = 'Show';
+          openApiKeyModal('signin');
+          showToast('Signed out. Sign in or enter an API key to reconnect.', 'toast-info');
+        }
+      });
+    }
+
+    if (authPanelSignIn && signInEmailInput && signInPasswordInput && btnModalSignIn) {
+      authPanelSignIn.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (state.isVerifyingApiKey) return;
+        if (modalApiKeyError) modalApiKeyError.classList.add('hidden');
+
+        const email = signInEmailInput.value.trim().toLowerCase();
+        const password = signInPasswordInput.value;
+        if (!email || !password) {
+          if (modalApiKeyError) {
+            modalApiKeyError.textContent = 'Please enter both your email address and password.';
+            modalApiKeyError.classList.remove('hidden');
+          }
+          return;
+        }
+
+        state.isVerifyingApiKey = true;
+        btnModalSignIn.disabled = true;
+        btnModalSignIn.textContent = 'Signing In...';
+        try {
+          const res = await fetch('/auth/signin', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            if (modalApiKeyError) {
+              modalApiKeyError.textContent = data.detail || `Sign in failed (${res.status}).`;
+              modalApiKeyError.classList.remove('hidden');
+            }
+            return;
+          }
+          const remember = shouldRememberApiKey();
+          setUserProfile(data.user || null, remember);
+          setApiKey(data.access_token, remember);
+          signInPasswordInput.value = '';
+          closeApiKeyModal();
+          showToast(
+            `Welcome back, ${(data.user && data.user.full_name) || email}!`,
+            'toast-success'
+          );
+          loadDashboardData();
+        } catch (err) {
+          if (modalApiKeyError) {
+            modalApiKeyError.textContent = 'Unable to reach server: ' + err.message;
+            modalApiKeyError.classList.remove('hidden');
+          }
+        } finally {
+          state.isVerifyingApiKey = false;
+          btnModalSignIn.disabled = false;
+          btnModalSignIn.textContent = 'Sign In';
+        }
+      });
+    }
+
+    if (authPanelSignUp && signUpNameInput && signUpEmailInput && signUpPasswordInput && btnModalSignUp) {
+      authPanelSignUp.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (state.isVerifyingApiKey) return;
+        if (modalApiKeyError) modalApiKeyError.classList.add('hidden');
+
+        const full_name = signUpNameInput.value.trim();
+        const email = signUpEmailInput.value.trim().toLowerCase();
+        const password = signUpPasswordInput.value;
+        const confirm = signUpConfirmInput ? signUpConfirmInput.value : '';
+
+        if (full_name.length < 2) {
+          if (modalApiKeyError) {
+            modalApiKeyError.textContent = 'Full name must be at least 2 characters.';
+            modalApiKeyError.classList.remove('hidden');
+          }
+          signUpNameInput.focus();
+          return;
+        }
+        if (!email || !email.includes('@')) {
+          if (modalApiKeyError) {
+            modalApiKeyError.textContent = 'Please enter a valid email address.';
+            modalApiKeyError.classList.remove('hidden');
+          }
+          signUpEmailInput.focus();
+          return;
+        }
+        if (password.length < 8) {
+          if (modalApiKeyError) {
+            modalApiKeyError.textContent = 'Password must be at least 8 characters long.';
+            modalApiKeyError.classList.remove('hidden');
+          }
+          signUpPasswordInput.focus();
+          return;
+        }
+        if (password !== confirm) {
+          if (modalApiKeyError) {
+            modalApiKeyError.textContent = 'Passwords do not match.';
+            modalApiKeyError.classList.remove('hidden');
+          }
+          if (signUpConfirmInput) signUpConfirmInput.focus();
+          return;
+        }
+
+        state.isVerifyingApiKey = true;
+        btnModalSignUp.disabled = true;
+        btnModalSignUp.textContent = 'Creating Account...';
+        try {
+          const res = await fetch('/auth/signup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ full_name, email, password })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const detail = Array.isArray(data.detail)
+              ? data.detail.map(d => d.msg).join('; ')
+              : (data.detail || `Sign up failed (${res.status}).`);
+            if (modalApiKeyError) {
+              modalApiKeyError.textContent = detail;
+              modalApiKeyError.classList.remove('hidden');
+            }
+            return;
+          }
+          const remember = shouldRememberApiKey();
+          setUserProfile(data.user || null, remember);
+          setApiKey(data.access_token, remember);
+          signUpPasswordInput.value = '';
+          if (signUpConfirmInput) signUpConfirmInput.value = '';
+          closeApiKeyModal();
+          showToast(`Account created! Welcome, ${full_name}.`, 'toast-success');
+          loadDashboardData();
+        } catch (err) {
+          if (modalApiKeyError) {
+            modalApiKeyError.textContent = 'Unable to reach server: ' + err.message;
+            modalApiKeyError.classList.remove('hidden');
+          }
+        } finally {
+          state.isVerifyingApiKey = false;
+          btnModalSignUp.disabled = state.allowSignup === false;
+          btnModalSignUp.textContent = 'Create Account';
         }
       });
     }
 
     if (btnSavePromptKey && promptApiKeyInput) {
       btnSavePromptKey.addEventListener('click', async () => {
-        const enteredKey = promptApiKeyInput.value.trim();
+        if (state.isVerifyingApiKey) return;
+        const enteredKey = normalizeApiKeyInput(promptApiKeyInput.value);
+        if (promptApiKeyInput.value !== enteredKey) {
+          promptApiKeyInput.value = enteredKey;
+        }
+        if (modalApiKeyError) {
+          modalApiKeyError.classList.add('hidden');
+        }
         if (!enteredKey && state.authRequired) {
           if (modalApiKeyError) {
             modalApiKeyError.textContent = 'Please enter the APP_API_KEY printed in your terminal or saved in .env.';
@@ -562,6 +953,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         if (enteredKey) {
+          state.isVerifyingApiKey = true;
           btnSavePromptKey.disabled = true;
           btnSavePromptKey.textContent = 'Verifying...';
           try {
@@ -597,12 +989,15 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             return;
           } finally {
+            state.isVerifyingApiKey = false;
             btnSavePromptKey.disabled = false;
             btnSavePromptKey.textContent = 'Save & Connect';
           }
         }
 
-        setApiKey(enteredKey);
+        const remember = shouldRememberApiKey();
+        setUserProfile(null, remember);
+        setApiKey(enteredKey, remember);
         closeApiKeyModal();
         showToast(
           enteredKey ? 'Connected with valid API key.' : 'Connected anonymously (open development mode).',
@@ -1179,8 +1574,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // --- Load Dashboard Data (Home Screen Bento) ---
   async function loadDashboardData() {
+    const loadSeq = ++state.dashboardLoadSeq;
+
     // 1. Fetch Health Check (/health)
     const healthRes = await apiFetch('/health');
+    if (loadSeq !== state.dashboardLoadSeq) return;
     if (!healthRes.ok || !healthRes.data) {
       setOnlineStatus(false);
       if (homeUsageModel) homeUsageModel.textContent = 'Unavailable';
@@ -1192,21 +1590,28 @@ document.addEventListener('DOMContentLoaded', () => {
       appFooterVersion.textContent = `v${healthRes.data.version}`;
     }
     state.authRequired = Boolean(healthRes.data.auth_required);
+    state.allowSignup = healthRes.data.allow_signup !== false;
     const isFake = Boolean(healthRes.data.gemini_fake);
 
     if (state.authRequired && !state.apiKey) {
       if (homeUsageModel) homeUsageModel.textContent = isFake ? `${state.model} (Demo)` : state.model;
-      openApiKeyModal();
+      if (apiKeyPromptModal && apiKeyPromptModal.classList.contains('hidden')) {
+        openApiKeyModal();
+      }
       return;
     }
 
     // 2. Fetch Authenticated Caller Status (/auth/status)
     const authRes = await apiFetch('/auth/status');
-    if (authRes.status === 401) {
+    if (loadSeq !== state.dashboardLoadSeq || authRes.status === 401) {
       return;
     }
     if (authRes.ok && authRes.data) {
       state.model = authRes.data.model || 'Gemini';
+      if (typeof authRes.data.allow_signup === 'boolean') {
+        state.allowSignup = authRes.data.allow_signup;
+      }
+      setUserProfile(authRes.data.user || null, shouldRememberApiKey());
       applyAdminControlsVisibility(Boolean(authRes.data.is_admin));
       if (homeUsageEnv && authRes.data.env) {
         homeUsageEnv.textContent = authRes.data.env;
@@ -1222,7 +1627,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 3. Fetch Available Tools (/tools)
     const toolsRes = await apiFetch('/tools');
-    if (toolsRes.status === 401) {
+    if (loadSeq !== state.dashboardLoadSeq || toolsRes.status === 401) {
       return;
     }
     if (toolsRes.ok && toolsRes.data) {
@@ -1233,6 +1638,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 3. Fetch Knowledge Base Stats (/knowledge-base/stats)
     const kbRes = await apiFetch('/knowledge-base/stats');
+    if (loadSeq !== state.dashboardLoadSeq || kbRes.status === 401) {
+      return;
+    }
     if (kbRes.ok && kbRes.data) {
       state.kbStats = kbRes.data;
       const docs = kbRes.data.documents_count ?? kbRes.data.documents ?? 0;
@@ -1266,6 +1674,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 4. Fetch Workflows (/workflows/tasks)
     const wfRes = await apiFetch('/workflows/tasks');
+    if (loadSeq !== state.dashboardLoadSeq || wfRes.status === 401) {
+      return;
+    }
     if (wfRes.ok && wfRes.data) {
       const taskList = normalizeTasksData(wfRes.data);
       const tasksMap = {};
@@ -1278,6 +1689,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 5. Fetch Sessions (/sessions)
     const sessionsRes = await apiFetch('/sessions');
+    if (loadSeq !== state.dashboardLoadSeq || sessionsRes.status === 401) {
+      return;
+    }
     if (sessionsRes.ok && sessionsRes.data) {
       state.sessions = sessionsRes.data.session_ids || [];
       updateHomeActivityTile(state.sessions);
@@ -1285,6 +1699,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 6. Fetch Today's Daily Usage (/usage) after counts are gathered
     const usageRes = await apiFetch('/usage');
+    if (loadSeq !== state.dashboardLoadSeq) {
+      return;
+    }
     if (usageRes.ok && usageRes.data && homeUsageRequests) {
       const used = Number(usageRes.data.used ?? 0);
       const limit = Number(usageRes.data.daily_limit ?? 0);
