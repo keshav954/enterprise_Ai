@@ -383,6 +383,9 @@ def test_dashboard_prompts_for_api_key_on_first_load(browser_context, live_serve
         assert "hidden" in (page.locator("#btn-cancel-api-key").get_attribute("class") or "")
         assert page.locator("#remember-api-key-checkbox").is_checked()
 
+        # Switch to the API Key tab inside the Sign In / Sign Up Portal modal
+        page.locator("#auth-tab-apikey").click()
+
         # Invalid key stays on modal and displays inline error
         page.locator("#prompt-api-key-input").fill("wrong-key")
         page.locator("#btn-save-prompt-key").click()
@@ -476,9 +479,76 @@ def test_stale_401_response_does_not_wipe_newly_saved_key(browser_context, live_
         assert result["currentKey"] == valid_key
     finally:
         page.evaluate(
-            "() => { localStorage.removeItem('enterprise_ai_api_key'); sessionStorage.removeItem('enterprise_ai_api_key'); }"
+            "() => { localStorage.removeItem('enterprise_ai_api_key'); sessionStorage.removeItem('enterprise_ai_api_key'); localStorage.removeItem('enterprise_ai_user_profile'); sessionStorage.removeItem('enterprise_ai_user_profile'); }"
         )
         page.close()
+
+
+def test_portal_signup_signin_signout_and_persistence(browser_context, live_server_url, monkeypatch):
+    """End-to-end user journey through /portal: Sign Up -> /dashboard persistence -> Sign Out -> /login Sign In."""
+    from app.config.settings import settings
+
+    monkeypatch.setattr(settings, "app_api_key", "e2e-portal-master-key-12345678")
+    monkeypatch.setattr(settings, "allow_public_signup", True)
+
+    page = browser_context.new_page()
+    page_errors = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    email = "portal-e2e@company.com"
+    password = "PortalPassword!123"
+    try:
+        # 1. Open dedicated Sign Up portal (/portal?mode=signup)
+        page.goto(f"{live_server_url}/portal?mode=signup")
+        page.wait_for_selector("#portal-signup-name", timeout=8000)
+
+        page.locator("#portal-signup-name").fill("Keshav Portal")
+        page.locator("#portal-signup-email").fill(email)
+        page.locator("#portal-signup-password").fill(password)
+        page.locator("#portal-signup-confirm").fill(password)
+        page.locator("#btn-portal-signup").click()
+
+        # Redirects automatically to /dashboard with no Sign In modal nag
+        page.wait_for_url(f"{live_server_url}/dashboard", timeout=8000)
+        page.wait_for_function(
+            "() => document.querySelector('#status-text')?.textContent?.includes('Online')",
+            timeout=8000,
+        )
+        assert "hidden" in (page.locator("#api-key-prompt-modal").get_attribute("class") or "")
+        assert "Keshav" in page.locator("#user-key-snippet").inner_text()
+
+        # Reloading stays signed in without re-prompting
+        page.reload()
+        page.wait_for_function(
+            "() => document.querySelector('#user-key-snippet')?.textContent?.includes('Keshav')",
+            timeout=8000,
+        )
+        assert "hidden" in (page.locator("#api-key-prompt-modal").get_attribute("class") or "")
+
+        # Sign Out from the user modal pill
+        page.locator("#btn-user-avatar").click()
+        page.locator("#btn-clear-api-key").wait_for(state="visible", timeout=5000)
+        page.locator("#btn-clear-api-key").click()
+        page.locator("#api-key-prompt-modal").wait_for(state="visible", timeout=5000)
+
+        # Sign back in cleanly via /login
+        page.goto(f"{live_server_url}/login")
+        page.wait_for_selector("#portal-signin-email", timeout=8000)
+        page.locator("#portal-signin-email").fill(email)
+        page.locator("#portal-signin-password").fill(password)
+        page.locator("#btn-portal-signin").click()
+
+        page.wait_for_url(f"{live_server_url}/dashboard", timeout=8000)
+        page.wait_for_function(
+            "() => document.querySelector('#user-key-snippet')?.textContent?.includes('Keshav')",
+            timeout=8000,
+        )
+        assert page_errors == []
+    finally:
+        if not page.is_closed():
+            page.evaluate(
+                "() => { localStorage.removeItem('enterprise_ai_api_key'); sessionStorage.removeItem('enterprise_ai_api_key'); localStorage.removeItem('enterprise_ai_user_profile'); sessionStorage.removeItem('enterprise_ai_user_profile'); }"
+            )
+            page.close()
 
 
 def test_dashboard_renders_friendly_429_and_503_chat_failures(browser_context, live_server_url):

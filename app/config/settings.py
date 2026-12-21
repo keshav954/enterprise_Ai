@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     app_api_key: str = Field(default="", validation_alias="APP_API_KEY")
     app_admin_keys: str = Field(default="", validation_alias="APP_ADMIN_KEYS")
     api_auth_token: str = Field(default="", validation_alias="API_AUTH_TOKEN")
+    allow_public_signup: bool = Field(default=True, validation_alias="ALLOW_PUBLIC_SIGNUP")
     allowed_origins: str = Field(
         default="http://localhost:8000,http://127.0.0.1:8000",
         validation_alias="ALLOWED_ORIGINS",

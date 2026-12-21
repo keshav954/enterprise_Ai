@@ -19,6 +19,7 @@ from app.monitoring import JsonLogFormatter, RequestIdFilter, record_request_met
 from app.rag.rag_service import seed_sample_data
 from app.rag.vector_store import check_vector_store_health, startup_vector_index_check
 from app.routes.analytics import router as analytics_router
+from app.routes.auth import router as auth_router
 from app.routes.chat import router as chat_router
 from app.routes.knowledge_base import router as knowledge_base_router
 from app.routes.privacy import router as privacy_router
@@ -325,6 +326,7 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 # Include routers protected with API-key authentication
+app.include_router(auth_router)
 app.include_router(chat_router, dependencies=[Depends(verify_api_key)])
 app.include_router(knowledge_base_router, dependencies=[Depends(verify_api_key)])
 app.include_router(analytics_router, dependencies=[Depends(verify_api_key)])
@@ -374,6 +376,7 @@ def health_check():
         "gemini_configured": has_real_key,
         "gemini_fake": is_fake,
         "auth_required": auth_required,
+        "allow_signup": settings.allow_public_signup,
     }
 
 
@@ -410,18 +413,35 @@ def prometheus_metrics():
 
 @app.get("/auth/status", dependencies=[Depends(verify_api_key), Depends(rate_limiter)])
 def auth_status(request: Request):
-    """Return authenticated caller metadata (model, admin flag, runtime env) safely under auth + rate limiting."""
+    """Return authenticated caller metadata (model, admin flag, runtime env, optional portal user) safely."""
     try:
         has_db_keys = has_active_db_keys()
     except Exception:
         has_db_keys = False
+    user_account = getattr(request.state, "user_account", None)
+    auth_method = (
+        "user"
+        if user_account is not None
+        else ("open_dev" if getattr(request.state, "key_id", "") == "dev_default" else "api_key")
+    )
     return {
         "authenticated": True,
         "is_admin": is_admin_request(request),
         "model": settings.gemini_model,
         "env": settings.env.strip().lower(),
         "auth_required": bool(settings.all_api_keys) or has_db_keys,
+        "allow_signup": settings.allow_public_signup,
+        "auth_method": auth_method,
+        "user": user_account,
     }
+
+
+@app.get("/portal")
+@app.get("/login", include_in_schema=False)
+@app.get("/signup", include_in_schema=False)
+def auth_portal_page():
+    """Serves standalone Sign In / Sign Up Portal HTML (auth exempt)."""
+    return FileResponse(str(STATIC_DIR / "portal.html"), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/dashboard")

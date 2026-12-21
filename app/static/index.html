@@ -14,7 +14,7 @@
   <script src="/static/vendor/marked.min.js"></script>
 
   <!-- Main Stylesheet -->
-  <link rel="stylesheet" href="/static/style.css?v=5">
+  <link rel="stylesheet" href="/static/style.css?v=6">
 </head>
 <body>
   <!-- File Protocol Warning Banner -->
@@ -77,9 +77,9 @@
           </svg>
         </button>
 
-        <button type="button" class="avatar-pill" id="btn-user-avatar" aria-label="Authentication settings" title="Manage API Key">
-          <span class="avatar-badge">Key</span>
-          <span class="avatar-key-snippet" id="user-key-snippet">...anon</span>
+        <button type="button" class="avatar-pill" id="btn-user-avatar" aria-label="Sign in, sign up, or manage access" title="Sign In / Sign Up / Manage Key">
+          <span class="avatar-badge" id="user-avatar-badge">Auth</span>
+          <span class="avatar-key-snippet" id="user-key-snippet">Sign In</span>
         </button>
       </div>
     </header>
@@ -515,13 +515,13 @@
       </div>
     </footer>
 
-    <!-- Global API Key Modal Dialog (Backwards-compatible ID: #api-key-prompt-modal) -->
+    <!-- Global Account & API Key Portal Modal (Backwards-compatible ID: #api-key-prompt-modal) -->
     <div class="modal-backdrop hidden" id="api-key-prompt-modal" role="dialog" aria-modal="true" aria-labelledby="modal-api-title">
       <div class="modal-card">
         <div class="modal-header">
           <div class="modal-title-group">
-            <h3 class="modal-title" id="modal-api-title">API Key Authentication</h3>
-            <span class="subtext">Enter your server <code>APP_API_KEY</code> from <code>.env</code> or startup output to authorize requests.</span>
+            <h3 class="modal-title" id="modal-api-title">Sign In &amp; Access Portal</h3>
+            <span class="subtext">Sign in with your account, create a new user account, or connect with an enterprise <code>APP_API_KEY</code>.</span>
           </div>
           <button type="button" class="btn-icon" id="btn-close-api-key-prompt" aria-label="Close dialog">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -531,23 +531,84 @@
         </div>
         
         <div class="modal-body">
-          <label for="prompt-api-key-input" class="form-label">Server Access Key (APP_API_KEY)</label>
-          <div class="input-with-button">
-            <input type="password" id="prompt-api-key-input" class="form-input font-mono" placeholder="Paste APP_API_KEY here" autocomplete="off" />
-            <button type="button" class="btn-outline-sm" id="btn-toggle-key-visibility" aria-label="Toggle password visibility">Show</button>
+          <div class="auth-signed-in-box hidden" id="modal-signed-in-banner">
+            <div class="auth-session-details">
+              <span class="badge-pill badge-success">Signed In</span>
+              <p class="auth-session-summary" id="modal-signed-in-text"></p>
+            </div>
           </div>
+
+          <div class="auth-tabs" role="tablist" aria-label="Sign in method">
+            <button type="button" class="auth-tab-btn active" id="auth-tab-signin" data-auth-tab="signin" role="tab" aria-selected="true">Sign In</button>
+            <button type="button" class="auth-tab-btn" id="auth-tab-signup" data-auth-tab="signup" role="tab" aria-selected="false">Sign Up</button>
+            <button type="button" class="auth-tab-btn" id="auth-tab-apikey" data-auth-tab="apikey" role="tab" aria-selected="false">API Key</button>
+          </div>
+
+          <form class="auth-panel" id="auth-panel-signin" novalidate>
+            <div class="auth-field-group">
+              <label for="signin-email-input" class="form-label">Work Email</label>
+              <input type="email" id="signin-email-input" class="form-input" placeholder="you@company.com" autocomplete="email" required />
+            </div>
+            <div class="auth-field-group">
+              <label for="signin-password-input" class="form-label">Password</label>
+              <div class="input-with-button">
+                <input type="password" id="signin-password-input" class="form-input" placeholder="Enter your password" autocomplete="current-password" required />
+                <button type="button" class="btn-outline-sm" id="btn-toggle-signin-pw">Show</button>
+              </div>
+            </div>
+            <button type="submit" class="btn-primary auth-submit-btn" id="btn-modal-signin">Sign In</button>
+          </form>
+
+          <form class="auth-panel hidden" id="auth-panel-signup" novalidate>
+            <div class="auth-notice hidden" id="modal-signup-disabled-note">
+              Self-service sign-up is disabled on this server. Please use an administrator-issued API key.
+            </div>
+            <div class="auth-field-group">
+              <label for="signup-name-input" class="form-label">Full Name</label>
+              <input type="text" id="signup-name-input" class="form-input" placeholder="e.g. Keshav Rastogi" autocomplete="name" minlength="2" maxlength="80" required />
+            </div>
+            <div class="auth-field-group">
+              <label for="signup-email-input" class="form-label">Email Address</label>
+              <input type="email" id="signup-email-input" class="form-input" placeholder="you@company.com" autocomplete="email" required />
+            </div>
+            <div class="auth-field-group">
+              <label for="signup-password-input" class="form-label">Password (min 8 characters)</label>
+              <div class="input-with-button">
+                <input type="password" id="signup-password-input" class="form-input" placeholder="Create a strong password" autocomplete="new-password" minlength="8" required />
+                <button type="button" class="btn-outline-sm" id="btn-toggle-signup-pw">Show</button>
+              </div>
+            </div>
+            <div class="auth-field-group">
+              <label for="signup-confirm-input" class="form-label">Confirm Password</label>
+              <input type="password" id="signup-confirm-input" class="form-input" placeholder="Re-enter password" autocomplete="new-password" minlength="8" required />
+            </div>
+            <button type="submit" class="btn-primary auth-submit-btn" id="btn-modal-signup">Create Account</button>
+          </form>
+
+          <div class="auth-panel hidden" id="auth-panel-apikey">
+            <label for="prompt-api-key-input" class="form-label">Server Access Key (APP_API_KEY)</label>
+            <div class="input-with-button">
+              <input type="password" id="prompt-api-key-input" class="form-input font-mono" placeholder="Paste APP_API_KEY here" autocomplete="off" />
+              <button type="button" class="btn-outline-sm" id="btn-toggle-key-visibility" aria-label="Toggle password visibility">Show</button>
+            </div>
+            <p class="modal-hint">Use your server <code>APP_API_KEY</code> or CLI-issued key (not your <code>GEMINI_API_KEY</code>).</p>
+            <button type="button" class="btn-primary auth-submit-btn" id="btn-save-prompt-key">Save & Connect</button>
+          </div>
+
           <label class="modal-remember-row" for="remember-api-key-checkbox">
             <input type="checkbox" id="remember-api-key-checkbox" checked />
-            <span>Remember key on this browser (stay signed in across reloads &amp; new tabs)</span>
+            <span>Remember session on this browser (stay signed in across reloads &amp; new tabs)</span>
           </label>
-          <p class="modal-hint">Use your server <code>APP_API_KEY</code> (not your <code>GEMINI_API_KEY</code>). Stored only in your browser and never transmitted to external trackers.</p>
+          <p class="modal-hint">Stored only in your browser and never transmitted to external trackers.</p>
           <div class="modal-error hidden" id="modal-api-key-error" role="alert"></div>
         </div>
 
-        <div class="modal-footer">
-          <button type="button" class="btn-outline hidden" id="btn-clear-api-key">Clear Key</button>
-          <button type="button" class="btn-outline" id="btn-cancel-api-key">Continue as Anonymous</button>
-          <button type="button" class="btn-primary" id="btn-save-prompt-key">Save & Connect</button>
+        <div class="modal-footer modal-portal-actions">
+          <a href="/portal" class="btn-link" id="btn-open-full-portal">Open Full Portal (/portal)</a>
+          <div class="auth-session-actions">
+            <button type="button" class="btn-outline hidden" id="btn-clear-api-key">Sign Out</button>
+            <button type="button" class="btn-outline" id="btn-cancel-api-key">Continue as Anonymous</button>
+          </div>
         </div>
       </div>
     </div>
@@ -586,6 +647,6 @@
   </div>
 
   <!-- Main Controller Script -->
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>
