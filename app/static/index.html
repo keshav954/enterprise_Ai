@@ -14,7 +14,7 @@
   <script src="/static/vendor/marked.min.js"></script>
 
   <!-- Main Stylesheet -->
-  <link rel="stylesheet" href="/static/style.css?v=4">
+  <link rel="stylesheet" href="/static/style.css?v=5">
 </head>
 <body>
   <!-- File Protocol Warning Banner -->
@@ -536,11 +536,16 @@
             <input type="password" id="prompt-api-key-input" class="form-input font-mono" placeholder="Paste APP_API_KEY here" autocomplete="off" />
             <button type="button" class="btn-outline-sm" id="btn-toggle-key-visibility" aria-label="Toggle password visibility">Show</button>
           </div>
-          <p class="modal-hint">Use your server <code>APP_API_KEY</code> (not your <code>GEMINI_API_KEY</code>). Kept in <code>sessionStorage</code> only and never transmitted to external trackers.</p>
+          <label class="modal-remember-row" for="remember-api-key-checkbox">
+            <input type="checkbox" id="remember-api-key-checkbox" checked />
+            <span>Remember key on this browser (stay signed in across reloads &amp; new tabs)</span>
+          </label>
+          <p class="modal-hint">Use your server <code>APP_API_KEY</code> (not your <code>GEMINI_API_KEY</code>). Stored only in your browser and never transmitted to external trackers.</p>
           <div class="modal-error hidden" id="modal-api-key-error" role="alert"></div>
         </div>
 
         <div class="modal-footer">
+          <button type="button" class="btn-outline hidden" id="btn-clear-api-key">Clear Key</button>
           <button type="button" class="btn-outline" id="btn-cancel-api-key">Continue as Anonymous</button>
           <button type="button" class="btn-primary" id="btn-save-prompt-key">Save & Connect</button>
         </div>
@@ -565,7 +570,7 @@
           <h4>1. Data Isolation & Storage</h4>
           <p>Chat sessions, persistent memory, and workspace directories are partitioned strictly by caller API key hash. No user has access to another user's workspace files or task workflows.</p>
           <h4>2. Zero External Tracking</h4>
-          <p>This application does not load third-party ad pixels, external telemetry, or marketing cookies. API credentials remain in transient session memory.</p>
+          <p>This application does not load third-party ad pixels, external telemetry, or marketing cookies. API credentials remain in your browser storage only and are never shared with third-party services.</p>
           <h4>3. User Data Deletion</h4>
           <p>Users may delete their sessions and stored message histories at any time through the Assistant interface or the DELETE /chat/{session_id} API endpoint.</p>
         </div>
@@ -581,6 +586,6 @@
   </div>
 
   <!-- Main Controller Script -->
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

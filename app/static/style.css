@@ -1975,6 +1975,25 @@ h1, h2, h3, h4, h5, h6 {
   border-color: var(--accent);
 }
 
+.modal-remember-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 0.85rem;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+
+.modal-remember-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .modal-hint {
   font-size: 0.8rem;
   color: var(--muted);

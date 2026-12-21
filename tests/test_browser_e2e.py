@@ -367,34 +367,118 @@ def test_screen_4_library_loads_and_calls_knowledge_base(browser_context, live_s
 
 
 def test_dashboard_prompts_for_api_key_on_first_load(browser_context, live_server_url, monkeypatch):
-    """When APP_API_KEY is configured, dashboard must prompt for and validate the key on first load."""
+    """When APP_API_KEY is configured, prompt once, normalize pasted keys, persist across tabs/reloads, and support Clear Key."""
     from app.config.settings import settings
 
     valid_key = "test-first-run-key-1234567890123456"
     monkeypatch.setattr(settings, "app_api_key", valid_key)
     page = browser_context.new_page()
-    page.goto(f"{live_server_url}/dashboard")
+    page2 = None
+    try:
+        page.goto(f"{live_server_url}/dashboard")
 
-    modal = page.locator("#api-key-prompt-modal")
-    modal.wait_for(state="visible", timeout=8000)
-    assert "hidden" not in (modal.get_attribute("class") or "")
-    assert "hidden" in (page.locator("#btn-cancel-api-key").get_attribute("class") or "")
+        modal = page.locator("#api-key-prompt-modal")
+        modal.wait_for(state="visible", timeout=8000)
+        assert "hidden" not in (modal.get_attribute("class") or "")
+        assert "hidden" in (page.locator("#btn-cancel-api-key").get_attribute("class") or "")
+        assert page.locator("#remember-api-key-checkbox").is_checked()
 
-    # Invalid key stays on modal and displays inline error
-    page.locator("#prompt-api-key-input").fill("wrong-key")
-    page.locator("#btn-save-prompt-key").click()
-    err_box = page.locator("#modal-api-key-error")
-    err_box.wait_for(state="visible", timeout=5000)
-    assert "Invalid API key" in err_box.inner_text()
-    assert "hidden" not in (modal.get_attribute("class") or "")
-
-    # Valid key verifies against /auth/status, closes modal, and loads tools count
-    page.locator("#prompt-api-key-input").fill(valid_key)
-    with page.expect_response(lambda res: "/auth/status" in res.url and res.status == 200, timeout=8000):
+        # Invalid key stays on modal and displays inline error
+        page.locator("#prompt-api-key-input").fill("wrong-key")
         page.locator("#btn-save-prompt-key").click()
-    modal.wait_for(state="hidden", timeout=5000)
+        err_box = page.locator("#modal-api-key-error")
+        err_box.wait_for(state="visible", timeout=5000)
+        assert "Invalid API key" in err_box.inner_text()
+        assert "hidden" not in (modal.get_attribute("class") or "")
 
-    page.close()
+        # Beginners often paste "APP_API_KEY=..." directly from .env; UI must normalize & accept it
+        page.locator("#prompt-api-key-input").fill(f"APP_API_KEY={valid_key}")
+        with page.expect_response(lambda res: "/auth/status" in res.url and res.status == 200, timeout=8000):
+            page.locator("#btn-save-prompt-key").click()
+        modal.wait_for(state="hidden", timeout=5000)
+
+        # Opening a new tab or reloading must stay signed in without showing Save & Connect again
+        page2 = browser_context.new_page()
+        with page2.expect_response(lambda res: "/auth/status" in res.url and res.status == 200, timeout=8000):
+            page2.goto(f"{live_server_url}/dashboard")
+        page2.wait_for_function(
+            "() => document.querySelector('#status-text')?.textContent?.includes('Online')",
+            timeout=5000,
+        )
+        assert "hidden" in (page2.locator("#api-key-prompt-modal").get_attribute("class") or "")
+        assert valid_key[-4:] in page2.locator("#user-key-snippet").inner_text()
+
+        page2.reload()
+        page2.wait_for_function(
+            "() => document.querySelector('#status-text')?.textContent?.includes('Online')",
+            timeout=5000,
+        )
+        assert "hidden" in (page2.locator("#api-key-prompt-modal").get_attribute("class") or "")
+
+        # Clear Key removes saved credentials and prompts again
+        page2.locator("#btn-user-avatar").click()
+        page2.locator("#btn-clear-api-key").wait_for(state="visible", timeout=5000)
+        page2.locator("#btn-clear-api-key").click()
+        page2.locator("#api-key-prompt-modal").wait_for(state="visible", timeout=5000)
+        assert page2.evaluate("() => localStorage.getItem('enterprise_ai_api_key')") is None
+        assert page2.evaluate("() => sessionStorage.getItem('enterprise_ai_api_key')") is None
+    finally:
+        if page2 is not None and not page2.is_closed():
+            page2.evaluate(
+                "() => { localStorage.removeItem('enterprise_ai_api_key'); sessionStorage.removeItem('enterprise_ai_api_key'); }"
+            )
+            page2.close()
+        if not page.is_closed():
+            page.evaluate(
+                "() => { localStorage.removeItem('enterprise_ai_api_key'); sessionStorage.removeItem('enterprise_ai_api_key'); }"
+            )
+            page.close()
+
+
+def test_stale_401_response_does_not_wipe_newly_saved_key(browser_context, live_server_url, monkeypatch):
+    """A delayed 401 from an old unauthenticated request must not clear a newly saved valid key."""
+    from app.config.settings import settings
+
+    valid_key = "test-stale-race-key-123456789012345"
+    monkeypatch.setattr(settings, "app_api_key", valid_key)
+    page = browser_context.new_page()
+    try:
+        # Hold an initial /tools 401 response briefly while the user finishes authenticating
+        release_stale = {"ready": False}
+
+        def handle_tools(route):
+            auth_header = route.request.headers.get("authorization", "")
+            if f"Bearer {valid_key}" not in auth_header and not release_stale["ready"]:
+                route.fulfill(status=401, content_type="application/json", body='{"detail":"Unauthorized"}')
+                return
+            route.continue_()
+
+        page.route("**/tools", handle_tools)
+        page.goto(f"{live_server_url}/dashboard")
+        page.locator("#api-key-prompt-modal").wait_for(state="visible", timeout=8000)
+
+        # Save the valid key, then trigger an explicit stale unauthenticated call before key mismatch completes
+        result = page.evaluate(
+            """async (validKey) => {
+                // Fire a slow stale call with no key
+                const stalePromise = window.AppUI.apiFetch('/tools');
+                // Immediately save validKey before the stale call settles
+                window.AppUI.setApiKey(validKey, true);
+                const staleRes = await stalePromise;
+                return {
+                    staleStatus: staleRes.status,
+                    currentKey: window.AppUI.state.apiKey,
+                };
+            }""",
+            valid_key,
+        )
+        assert result["staleStatus"] == 401
+        assert result["currentKey"] == valid_key
+    finally:
+        page.evaluate(
+            "() => { localStorage.removeItem('enterprise_ai_api_key'); sessionStorage.removeItem('enterprise_ai_api_key'); }"
+        )
+        page.close()
 
 
 def test_dashboard_renders_friendly_429_and_503_chat_failures(browser_context, live_server_url):

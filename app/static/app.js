@@ -9,9 +9,44 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
+  const API_KEY_STORAGE_KEY = 'enterprise_ai_api_key';
+  const API_KEY_REMEMBER_KEY = 'enterprise_ai_remember_key';
+
+  function normalizeApiKeyInput(raw) {
+    let cleaned = String(raw || '').trim();
+    if (!cleaned) return '';
+    cleaned = cleaned.replace(/^export\s+/i, '').trim();
+    if (/^APP_API_KEY\s*=/i.test(cleaned)) {
+      cleaned = cleaned.replace(/^APP_API_KEY\s*=/i, '').trim();
+    }
+    cleaned = cleaned.replace(/^Authorization\s*:\s*/i, '').trim();
+    cleaned = cleaned.replace(/^Bearer\s+/i, '').trim();
+    if (
+      (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'"))
+    ) {
+      cleaned = cleaned.slice(1, -1).trim();
+    }
+    return cleaned;
+  }
+
+  function loadStoredApiKey() {
+    try {
+      const fromSession = normalizeApiKeyInput(sessionStorage.getItem(API_KEY_STORAGE_KEY) || '');
+      if (fromSession) return fromSession;
+      const fromLocal = normalizeApiKeyInput(localStorage.getItem(API_KEY_STORAGE_KEY) || '');
+      if (fromLocal) {
+        sessionStorage.setItem(API_KEY_STORAGE_KEY, fromLocal);
+      }
+      return fromLocal;
+    } catch (_err) {
+      return '';
+    }
+  }
+
   // --- Global State ---
   const state = {
-    apiKey: sessionStorage.getItem('enterprise_ai_api_key') || '',
+    apiKey: loadStoredApiKey(),
     currentScreen: 'home',
     sessionId: getOrGenerateSessionId(),
     activeTaskQuestion: '',
@@ -25,6 +60,9 @@ document.addEventListener('DOMContentLoaded', () => {
     sessions: [],
     isAdmin: false,
     authRequired: false,
+    isVerifyingApiKey: false,
+    dashboardLoadSeq: 0,
+    lastAuthPromptAt: 0,
     theme: localStorage.getItem('enterprise_ai_theme') || 'light',
     isTaskRunning: false,
     taskRequestSeq: 0,
@@ -47,9 +85,11 @@ document.addEventListener('DOMContentLoaded', () => {
   // --- DOM Elements: Modal ---
   const apiKeyPromptModal = document.getElementById('api-key-prompt-modal');
   const promptApiKeyInput = document.getElementById('prompt-api-key-input');
+  const rememberApiKeyCheckbox = document.getElementById('remember-api-key-checkbox');
   const btnSavePromptKey = document.getElementById('btn-save-prompt-key');
   const btnCloseApiKeyPrompt = document.getElementById('btn-close-api-key-prompt');
   const btnCancelApiKey = document.getElementById('btn-cancel-api-key');
+  const btnClearApiKey = document.getElementById('btn-clear-api-key');
   const btnToggleKeyVisibility = document.getElementById('btn-toggle-key-visibility');
   const modalApiKeyError = document.getElementById('modal-api-key-error');
 
@@ -126,12 +166,33 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function setApiKey(key) {
-    state.apiKey = (key || '').trim();
-    if (state.apiKey) {
-      sessionStorage.setItem('enterprise_ai_api_key', state.apiKey);
-    } else {
-      sessionStorage.removeItem('enterprise_ai_api_key');
+  function shouldRememberApiKey() {
+    if (rememberApiKeyCheckbox) return Boolean(rememberApiKeyCheckbox.checked);
+    try {
+      return localStorage.getItem(API_KEY_REMEMBER_KEY) !== 'false';
+    } catch (_err) {
+      return true;
+    }
+  }
+
+  function setApiKey(key, remember = shouldRememberApiKey()) {
+    state.apiKey = normalizeApiKeyInput(key);
+    try {
+      if (state.apiKey) {
+        sessionStorage.setItem(API_KEY_STORAGE_KEY, state.apiKey);
+        if (remember) {
+          localStorage.setItem(API_KEY_STORAGE_KEY, state.apiKey);
+          localStorage.setItem(API_KEY_REMEMBER_KEY, 'true');
+        } else {
+          localStorage.removeItem(API_KEY_STORAGE_KEY);
+          localStorage.setItem(API_KEY_REMEMBER_KEY, 'false');
+        }
+      } else {
+        sessionStorage.removeItem(API_KEY_STORAGE_KEY);
+        localStorage.removeItem(API_KEY_STORAGE_KEY);
+      }
+    } catch (_err) {
+      // Ignore storage quota / private mode restrictions cleanly
     }
     updateKeyDisplay();
   }
@@ -155,6 +216,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function apiFetch(url, options = {}) {
+    const requestKey = state.apiKey;
     const finalOptions = {
       ...options,
       headers: getAuthHeaders(options.headers || {})
@@ -164,9 +226,14 @@ document.addEventListener('DOMContentLoaded', () => {
       const response = await fetch(url, finalOptions);
 
       if (response.status === 401) {
+        // Ignore stale 401s from requests fired before the user saved a new key or mid-verification
+        if (state.isVerifyingApiKey || state.apiKey !== requestKey) {
+          return { ok: false, status: 401, data: null };
+        }
         setApiKey('');
         const modalAlreadyOpen = apiKeyPromptModal && !apiKeyPromptModal.classList.contains('hidden');
-        if (!modalAlreadyOpen) {
+        const recentlyPrompted = Date.now() - state.lastAuthPromptAt < 1000;
+        if (!modalAlreadyOpen && !recentlyPrompted) {
           showToast('Authentication required (401). Please enter your API key.', 'toast-error');
           openApiKeyModal();
         }
@@ -287,21 +354,38 @@ document.addEventListener('DOMContentLoaded', () => {
   // --- Modal Management ---
   function openApiKeyModal() {
     if (apiKeyPromptModal) {
-      promptApiKeyInput.value = state.apiKey;
-      promptApiKeyInput.type = 'password';
+      if (promptApiKeyInput) {
+        promptApiKeyInput.value = state.apiKey;
+        promptApiKeyInput.type = 'password';
+      }
+      if (rememberApiKeyCheckbox) {
+        try {
+          rememberApiKeyCheckbox.checked = localStorage.getItem(API_KEY_REMEMBER_KEY) !== 'false';
+        } catch (_err) {
+          rememberApiKeyCheckbox.checked = true;
+        }
+      }
       if (btnToggleKeyVisibility) {
         btnToggleKeyVisibility.textContent = 'Show';
       }
-      modalApiKeyError.classList.add('hidden');
+      if (modalApiKeyError) {
+        modalApiKeyError.classList.add('hidden');
+      }
       const mustAuthenticate = Boolean(state.authRequired && !state.apiKey);
+      if (btnClearApiKey) {
+        btnClearApiKey.classList.toggle('hidden', !state.apiKey);
+      }
       if (btnCancelApiKey) {
         btnCancelApiKey.classList.toggle('hidden', mustAuthenticate);
       }
       if (btnCloseApiKeyPrompt) {
         btnCloseApiKeyPrompt.classList.toggle('hidden', mustAuthenticate);
       }
+      state.lastAuthPromptAt = Date.now();
       apiKeyPromptModal.classList.remove('hidden');
-      promptApiKeyInput.focus();
+      if (promptApiKeyInput) {
+        promptApiKeyInput.focus();
+      }
     }
   }
 
@@ -537,6 +621,22 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
 
+    if (btnClearApiKey) {
+      btnClearApiKey.addEventListener('click', () => {
+        setApiKey('');
+        if (promptApiKeyInput) promptApiKeyInput.value = '';
+        if (modalApiKeyError) modalApiKeyError.classList.add('hidden');
+        if (!state.authRequired) {
+          closeApiKeyModal();
+          showToast('Saved API key cleared. Switched to anonymous mode.', 'toast-info');
+          loadDashboardData();
+        } else {
+          openApiKeyModal();
+          showToast('Saved API key cleared. Enter APP_API_KEY to reconnect.', 'toast-info');
+        }
+      });
+    }
+
     if (btnToggleKeyVisibility && promptApiKeyInput) {
       btnToggleKeyVisibility.addEventListener('click', () => {
         if (promptApiKeyInput.type === 'password') {
@@ -551,7 +651,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (btnSavePromptKey && promptApiKeyInput) {
       btnSavePromptKey.addEventListener('click', async () => {
-        const enteredKey = promptApiKeyInput.value.trim();
+        if (state.isVerifyingApiKey) return;
+        const enteredKey = normalizeApiKeyInput(promptApiKeyInput.value);
+        if (promptApiKeyInput.value !== enteredKey) {
+          promptApiKeyInput.value = enteredKey;
+        }
+        if (modalApiKeyError) {
+          modalApiKeyError.classList.add('hidden');
+        }
         if (!enteredKey && state.authRequired) {
           if (modalApiKeyError) {
             modalApiKeyError.textContent = 'Please enter the APP_API_KEY printed in your terminal or saved in .env.';
@@ -562,6 +669,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         if (enteredKey) {
+          state.isVerifyingApiKey = true;
           btnSavePromptKey.disabled = true;
           btnSavePromptKey.textContent = 'Verifying...';
           try {
@@ -597,12 +705,14 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             return;
           } finally {
+            state.isVerifyingApiKey = false;
             btnSavePromptKey.disabled = false;
             btnSavePromptKey.textContent = 'Save & Connect';
           }
         }
 
-        setApiKey(enteredKey);
+        const remember = shouldRememberApiKey();
+        setApiKey(enteredKey, remember);
         closeApiKeyModal();
         showToast(
           enteredKey ? 'Connected with valid API key.' : 'Connected anonymously (open development mode).',
@@ -1179,8 +1289,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // --- Load Dashboard Data (Home Screen Bento) ---
   async function loadDashboardData() {
+    const loadSeq = ++state.dashboardLoadSeq;
+
     // 1. Fetch Health Check (/health)
     const healthRes = await apiFetch('/health');
+    if (loadSeq !== state.dashboardLoadSeq) return;
     if (!healthRes.ok || !healthRes.data) {
       setOnlineStatus(false);
       if (homeUsageModel) homeUsageModel.textContent = 'Unavailable';
@@ -1196,13 +1309,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (state.authRequired && !state.apiKey) {
       if (homeUsageModel) homeUsageModel.textContent = isFake ? `${state.model} (Demo)` : state.model;
-      openApiKeyModal();
+      if (apiKeyPromptModal && apiKeyPromptModal.classList.contains('hidden')) {
+        openApiKeyModal();
+      }
       return;
     }
 
     // 2. Fetch Authenticated Caller Status (/auth/status)
     const authRes = await apiFetch('/auth/status');
-    if (authRes.status === 401) {
+    if (loadSeq !== state.dashboardLoadSeq || authRes.status === 401) {
       return;
     }
     if (authRes.ok && authRes.data) {
@@ -1222,7 +1337,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 3. Fetch Available Tools (/tools)
     const toolsRes = await apiFetch('/tools');
-    if (toolsRes.status === 401) {
+    if (loadSeq !== state.dashboardLoadSeq || toolsRes.status === 401) {
       return;
     }
     if (toolsRes.ok && toolsRes.data) {
@@ -1233,6 +1348,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 3. Fetch Knowledge Base Stats (/knowledge-base/stats)
     const kbRes = await apiFetch('/knowledge-base/stats');
+    if (loadSeq !== state.dashboardLoadSeq || kbRes.status === 401) {
+      return;
+    }
     if (kbRes.ok && kbRes.data) {
       state.kbStats = kbRes.data;
       const docs = kbRes.data.documents_count ?? kbRes.data.documents ?? 0;
@@ -1266,6 +1384,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 4. Fetch Workflows (/workflows/tasks)
     const wfRes = await apiFetch('/workflows/tasks');
+    if (loadSeq !== state.dashboardLoadSeq || wfRes.status === 401) {
+      return;
+    }
     if (wfRes.ok && wfRes.data) {
       const taskList = normalizeTasksData(wfRes.data);
       const tasksMap = {};
@@ -1278,6 +1399,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 5. Fetch Sessions (/sessions)
     const sessionsRes = await apiFetch('/sessions');
+    if (loadSeq !== state.dashboardLoadSeq || sessionsRes.status === 401) {
+      return;
+    }
     if (sessionsRes.ok && sessionsRes.data) {
       state.sessions = sessionsRes.data.session_ids || [];
       updateHomeActivityTile(state.sessions);
@@ -1285,6 +1409,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 6. Fetch Today's Daily Usage (/usage) after counts are gathered
     const usageRes = await apiFetch('/usage');
+    if (loadSeq !== state.dashboardLoadSeq) {
+      return;
+    }
     if (usageRes.ok && usageRes.data && homeUsageRequests) {
       const used = Number(usageRes.data.used ?? 0);
       const limit = Number(usageRes.data.daily_limit ?? 0);
