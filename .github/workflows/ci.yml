@@ -2,9 +2,9 @@ name: CI Pipeline
 
 on:
   push:
-    branches: [ "main", "feature/hardening", "fix/*" ]
+    branches: [ "main", "feature/*", "feat/*", "fix/*" ]
   pull_request:
-    branches: [ "main", "feature/hardening", "fix/*" ]
+    branches: [ "main", "feature/*", "feat/*", "fix/*" ]
 
 jobs:
   lint-and-test:
