@@ -1,6 +1,6 @@
 document.addEventListener('DOMContentLoaded', () => {
-  const API_KEY_STORAGE_KEY = 'enterprise_ai_api_key';
-  const API_KEY_REMEMBER_KEY = 'enterprise_ai_remember_key';
+  const SESSION_STORAGE_KEY = 'enterprise_ai_api_key';
+  const REMEMBER_PREF_KEY = 'enterprise_ai_remember_key';
   const USER_PROFILE_KEY = 'enterprise_ai_user_profile';
   const THEME_KEY = 'enterprise_ai_theme';
 
@@ -25,11 +25,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnToggleSignUpPw = document.getElementById('btn-toggle-portal-signup-pw');
   const btnPortalSignUp = document.getElementById('btn-portal-signup');
 
-  const apiKeyForm = document.getElementById('portal-apikey-form');
-  const apiKeyInput = document.getElementById('portal-apikey-input');
-  const btnToggleApiKey = document.getElementById('btn-toggle-portal-apikey');
-  const btnPortalApiKey = document.getElementById('btn-portal-apikey');
-
   const rememberCheckbox = document.getElementById('portal-remember-checkbox');
   const errorBox = document.getElementById('portal-error');
   const successBox = document.getElementById('portal-success');
@@ -45,49 +40,33 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function normalizeApiKeyInput(raw) {
-    let cleaned = String(raw || '').trim();
-    if (!cleaned) return '';
-    cleaned = cleaned.replace(/^export\s+/i, '').trim();
-    if (/^APP_API_KEY\s*=/i.test(cleaned)) {
-      cleaned = cleaned.replace(/^APP_API_KEY\s*=/i, '').trim();
-    }
-    cleaned = cleaned.replace(/^Authorization\s*:\s*/i, '').trim();
-    cleaned = cleaned.replace(/^Bearer\s+/i, '').trim();
-    if (
-      (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
-      (cleaned.startsWith("'") && cleaned.endsWith("'"))
-    ) {
-      cleaned = cleaned.slice(1, -1).trim();
-    }
-    return cleaned;
-  }
-
   function loadStoredToken() {
     try {
-      return normalizeApiKeyInput(
-        sessionStorage.getItem(API_KEY_STORAGE_KEY) || localStorage.getItem(API_KEY_STORAGE_KEY) || ''
-      );
+      return (
+        sessionStorage.getItem(SESSION_STORAGE_KEY) ||
+        localStorage.getItem(SESSION_STORAGE_KEY) ||
+        ''
+      ).trim();
     } catch (_err) {
       return '';
     }
   }
 
   function saveCredentials(token, userProfile, remember) {
-    const cleanToken = normalizeApiKeyInput(token);
+    const cleanToken = String(token || '').trim();
     try {
       if (cleanToken) {
-        sessionStorage.setItem(API_KEY_STORAGE_KEY, cleanToken);
+        sessionStorage.setItem(SESSION_STORAGE_KEY, cleanToken);
         if (remember) {
-          localStorage.setItem(API_KEY_STORAGE_KEY, cleanToken);
-          localStorage.setItem(API_KEY_REMEMBER_KEY, 'true');
+          localStorage.setItem(SESSION_STORAGE_KEY, cleanToken);
+          localStorage.setItem(REMEMBER_PREF_KEY, 'true');
         } else {
-          localStorage.removeItem(API_KEY_STORAGE_KEY);
-          localStorage.setItem(API_KEY_REMEMBER_KEY, 'false');
+          localStorage.removeItem(SESSION_STORAGE_KEY);
+          localStorage.setItem(REMEMBER_PREF_KEY, 'false');
         }
       } else {
-        sessionStorage.removeItem(API_KEY_STORAGE_KEY);
-        localStorage.removeItem(API_KEY_STORAGE_KEY);
+        sessionStorage.removeItem(SESSION_STORAGE_KEY);
+        localStorage.removeItem(SESSION_STORAGE_KEY);
       }
 
       if (userProfile) {
@@ -129,7 +108,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function switchTab(mode) {
-    const target = mode === 'signup' || mode === 'apikey' ? mode : 'signin';
+    const target = mode === 'signup' ? 'signup' : 'signin';
     clearFeedback();
     tabButtons.forEach((btn) => {
       const active = btn.getAttribute('data-portal-tab') === target;
@@ -138,7 +117,6 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     if (signInForm) signInForm.classList.toggle('hidden', target !== 'signin');
     if (signUpForm) signUpForm.classList.toggle('hidden', target !== 'signup');
-    if (apiKeyForm) apiKeyForm.classList.toggle('hidden', target !== 'apikey');
   }
 
   function bindPasswordToggle(btn, input) {
@@ -185,7 +163,7 @@ document.addEventListener('DOMContentLoaded', () => {
           if (statusData.user && statusData.user.full_name) {
             sessionSummary.textContent = `Signed in as ${statusData.user.full_name} (${statusData.user.email})`;
           } else {
-            sessionSummary.textContent = `Connected with valid API key (...${existingToken.slice(-4)})`;
+            sessionSummary.textContent = 'Signed in to your workspace';
           }
           activeSessionBox.classList.remove('hidden');
         }
@@ -201,7 +179,7 @@ document.addEventListener('DOMContentLoaded', () => {
   try {
     applyTheme(localStorage.getItem(THEME_KEY) || 'light');
     if (rememberCheckbox) {
-      rememberCheckbox.checked = localStorage.getItem(API_KEY_REMEMBER_KEY) !== 'false';
+      rememberCheckbox.checked = localStorage.getItem(REMEMBER_PREF_KEY) !== 'false';
     }
   } catch (_err) {
     applyTheme('light');
@@ -222,14 +200,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   bindPasswordToggle(btnToggleSignInPw, signInPassword);
   bindPasswordToggle(btnToggleSignUpPw, signUpPassword);
-  bindPasswordToggle(btnToggleApiKey, apiKeyInput);
 
   // Initial mode from URL path or ?mode=
   const urlMode = new URLSearchParams(window.location.search).get('mode');
   if (urlMode === 'signup' || window.location.pathname === '/signup') {
     switchTab('signup');
-  } else if (urlMode === 'apikey') {
-    switchTab('apikey');
   } else {
     switchTab('signin');
   }
@@ -279,10 +254,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         const remember = rememberCheckbox ? rememberCheckbox.checked : true;
         saveCredentials(data.access_token, data.user || null, remember);
-        showSuccess(`Welcome back, ${(data.user && data.user.full_name) || email}! Redirecting to dashboard...`);
+        showSuccess(`Welcome back, ${(data.user && data.user.full_name) || email}! Opening dashboard...`);
         window.location.assign('/dashboard');
       } catch (err) {
-        showError('Unable to reach server: ' + err.message);
+        showError('Unable to connect to the server: ' + err.message);
       } finally {
         btnPortalSignIn.disabled = false;
         btnPortalSignIn.textContent = 'Sign In & Open Dashboard';
@@ -334,57 +309,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         const remember = rememberCheckbox ? rememberCheckbox.checked : true;
         saveCredentials(data.access_token, data.user || null, remember);
-        showSuccess(`Account created for ${full_name}! Redirecting to dashboard...`);
+        showSuccess(`Account created for ${full_name}! Opening dashboard...`);
         window.location.assign('/dashboard');
       } catch (err) {
-        showError('Unable to reach server: ' + err.message);
+        showError('Unable to connect to the server: ' + err.message);
       } finally {
         btnPortalSignUp.disabled = false;
         btnPortalSignUp.textContent = 'Create Account';
-      }
-    });
-  }
-
-  if (apiKeyForm) {
-    apiKeyForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      clearFeedback();
-      const key = normalizeApiKeyInput(apiKeyInput ? apiKeyInput.value : '');
-      if (apiKeyInput && apiKeyInput.value !== key) {
-        apiKeyInput.value = key;
-      }
-      if (!key) {
-        showError('Please paste your server APP_API_KEY.');
-        return;
-      }
-
-      btnPortalApiKey.disabled = true;
-      btnPortalApiKey.textContent = 'Verifying...';
-      try {
-        const res = await fetch('/auth/status', {
-          headers: { 'Authorization': 'Bearer ' + key }
-        });
-        if (res.status === 401) {
-          showError('Invalid API key. Check APP_API_KEY in .env (note: use APP_API_KEY, not GEMINI_API_KEY).');
-          return;
-        }
-        if (res.status === 429) {
-          showError('Rate limit exceeded while verifying key. Please wait a moment.');
-          return;
-        }
-        if (!res.ok) {
-          showError(`Server error (${res.status}) while verifying key.`);
-          return;
-        }
-        const remember = rememberCheckbox ? rememberCheckbox.checked : true;
-        saveCredentials(key, null, remember);
-        showSuccess('API key verified! Redirecting to dashboard...');
-        window.location.assign('/dashboard');
-      } catch (err) {
-        showError('Unable to reach server: ' + err.message);
-      } finally {
-        btnPortalApiKey.disabled = false;
-        btnPortalApiKey.textContent = 'Verify Key & Connect';
       }
     });
   }

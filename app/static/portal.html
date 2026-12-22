@@ -3,18 +3,18 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Sign In &amp; Sign Up Portal — Enterprise AI Employee</title>
+  <title>Sign In &amp; Sign Up — Enterprise AI Assistant</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%232447E6'/><path d='M10 20 L16 8 L22 20 Z' fill='none' stroke='white' stroke-width='2.5'/></svg>">
 
   <!-- Self-Hosted Fonts -->
   <link rel="stylesheet" href="/static/vendor/fonts.css">
   <!-- Shared Stylesheet -->
-  <link rel="stylesheet" href="/static/style.css?v=6">
+  <link rel="stylesheet" href="/static/style.css?v=7">
 </head>
 <body class="portal-body">
   <div class="portal-shell">
     <header class="portal-topbar">
-      <a href="/dashboard" class="app-brand" aria-label="Enterprise AI Employee Dashboard">
+      <a href="/dashboard" class="app-brand" aria-label="Enterprise AI Assistant Dashboard">
         <svg class="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
           <rect width="28" height="28" rx="8" fill="currentColor" fill-opacity="0.12" />
           <circle cx="14" cy="14" r="8" stroke="currentColor" stroke-width="2.5" />
@@ -41,13 +41,13 @@
       <section class="portal-card" aria-labelledby="portal-heading">
         <div class="portal-card-header">
           <h1 class="portal-heading" id="portal-heading">Welcome to Enterprise AI</h1>
-          <p class="portal-subheading">Sign in to your workspace, create a personal account, or connect with an enterprise API key.</p>
+          <p class="portal-subheading">Sign in to your personal workspace or create a free account in seconds.</p>
         </div>
 
         <!-- Already Authenticated Session Card -->
         <div class="auth-signed-in-box hidden" id="portal-active-session">
           <div class="auth-session-details">
-            <span class="badge-pill badge-success">Connected</span>
+            <span class="badge-pill badge-success">Signed In</span>
             <p class="auth-session-summary" id="portal-session-summary">Signed in</p>
           </div>
           <div class="auth-session-actions">
@@ -57,16 +57,15 @@
         </div>
 
         <!-- Auth Mode Tabs -->
-        <div class="auth-tabs" role="tablist" aria-label="Authentication methods">
+        <div class="auth-tabs auth-tabs-2" role="tablist" aria-label="Account access options">
           <button type="button" class="auth-tab-btn active" id="portal-tab-signin" data-portal-tab="signin" role="tab" aria-selected="true">Sign In</button>
-          <button type="button" class="auth-tab-btn" id="portal-tab-signup" data-portal-tab="signup" role="tab" aria-selected="false">Sign Up</button>
-          <button type="button" class="auth-tab-btn" id="portal-tab-apikey" data-portal-tab="apikey" role="tab" aria-selected="false">API Key</button>
+          <button type="button" class="auth-tab-btn" id="portal-tab-signup" data-portal-tab="signup" role="tab" aria-selected="false">Create Account</button>
         </div>
 
         <!-- Panel 1: Sign In -->
         <form class="auth-panel" id="portal-signin-form" novalidate>
           <div class="auth-field-group">
-            <label for="portal-signin-email" class="form-label">Work Email</label>
+            <label for="portal-signin-email" class="form-label">Email Address</label>
             <input type="email" id="portal-signin-email" class="form-input" placeholder="you@company.com" autocomplete="email" required />
           </div>
           <div class="auth-field-group">
@@ -82,7 +81,7 @@
         <!-- Panel 2: Sign Up -->
         <form class="auth-panel hidden" id="portal-signup-form" novalidate>
           <div class="auth-notice hidden" id="portal-signup-disabled-note">
-            Public self-service sign-up is disabled on this server. Please use an administrator-issued API key.
+            New account registration is currently disabled on this server. Please contact your administrator for access.
           </div>
           <div class="auth-field-group">
             <label for="portal-signup-name" class="form-label">Full Name</label>
@@ -93,7 +92,7 @@
             <input type="email" id="portal-signup-email" class="form-input" placeholder="you@company.com" autocomplete="email" required />
           </div>
           <div class="auth-field-group">
-            <label for="portal-signup-password" class="form-label">Password (min 8 characters)</label>
+            <label for="portal-signup-password" class="form-label">Password (at least 8 characters)</label>
             <div class="input-with-button">
               <input type="password" id="portal-signup-password" class="form-input" placeholder="Create a strong password" autocomplete="new-password" minlength="8" required />
               <button type="button" class="btn-outline-sm" id="btn-toggle-portal-signup-pw">Show</button>
@@ -101,41 +100,34 @@
           </div>
           <div class="auth-field-group">
             <label for="portal-signup-confirm" class="form-label">Confirm Password</label>
-            <input type="password" id="portal-signup-confirm" class="form-input" placeholder="Re-enter password" autocomplete="new-password" minlength="8" required />
+            <input type="password" id="portal-signup-confirm" class="form-input" placeholder="Re-enter your password" autocomplete="new-password" minlength="8" required />
           </div>
           <button type="submit" class="btn-primary auth-submit-btn" id="btn-portal-signup">Create Account</button>
-        </form>
-
-        <!-- Panel 3: Server API Key -->
-        <form class="auth-panel hidden" id="portal-apikey-form" novalidate>
-          <div class="auth-field-group">
-            <label for="portal-apikey-input" class="form-label">Server Access Key (APP_API_KEY)</label>
-            <div class="input-with-button">
-              <input type="password" id="portal-apikey-input" class="form-input font-mono" placeholder="Paste APP_API_KEY here" autocomplete="off" />
-              <button type="button" class="btn-outline-sm" id="btn-toggle-portal-apikey">Show</button>
-            </div>
-            <p class="modal-hint">Paste your server <code>APP_API_KEY</code> or admin-issued CLI key (not <code>GEMINI_API_KEY</code>).</p>
-          </div>
-          <button type="submit" class="btn-primary auth-submit-btn" id="btn-portal-apikey">Verify Key &amp; Connect</button>
         </form>
 
         <!-- Shared Remember & Feedback -->
         <label class="modal-remember-row" for="portal-remember-checkbox">
           <input type="checkbox" id="portal-remember-checkbox" checked />
-          <span>Remember me on this browser (stay signed in across reloads &amp; tabs)</span>
+          <span>Keep me signed in on this browser</span>
         </label>
 
         <div class="modal-error hidden" id="portal-error" role="alert"></div>
         <div class="auth-success-box hidden" id="portal-success" role="status"></div>
 
+        <ul class="portal-highlights" aria-label="Workspace features">
+          <li>Private chat history and saved documents per account</li>
+          <li>Instant document analysis, charts, and workflow approvals</li>
+          <li>No setup required — sign in once and stay connected</li>
+        </ul>
+
         <div class="portal-card-footer">
-          <a href="/dashboard" class="btn-link hidden" id="portal-anon-link">Continue to Dashboard without signing in (Dev Mode)</a>
-          <span class="subtext">Each account gets an isolated workspace, chat history, and usage tracking.</span>
+          <a href="/dashboard" class="btn-link hidden" id="portal-anon-link">Continue to Dashboard as Guest</a>
+          <span class="subtext">Your account data stays private inside your own personal workspace.</span>
         </div>
       </section>
     </main>
   </div>
 
-  <script src="/static/portal.js?v=1"></script>
+  <script src="/static/portal.js?v=2"></script>
 </body>
 </html>

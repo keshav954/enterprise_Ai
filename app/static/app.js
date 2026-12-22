@@ -104,7 +104,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const authTabButtons = document.querySelectorAll('[data-auth-tab]');
   const authPanelSignIn = document.getElementById('auth-panel-signin');
   const authPanelSignUp = document.getElementById('auth-panel-signup');
-  const authPanelApiKey = document.getElementById('auth-panel-apikey');
   const signInEmailInput = document.getElementById('signin-email-input');
   const signInPasswordInput = document.getElementById('signin-password-input');
   const btnToggleSignInPw = document.getElementById('btn-toggle-signin-pw');
@@ -116,16 +115,15 @@ document.addEventListener('DOMContentLoaded', () => {
   const signUpConfirmInput = document.getElementById('signup-confirm-input');
   const btnToggleSignUpPw = document.getElementById('btn-toggle-signup-pw');
   const btnModalSignUp = document.getElementById('btn-modal-signup');
-  const promptApiKeyInput = document.getElementById('prompt-api-key-input');
   const rememberApiKeyCheckbox = document.getElementById('remember-api-key-checkbox');
-  const btnSavePromptKey = document.getElementById('btn-save-prompt-key');
   const btnCloseApiKeyPrompt = document.getElementById('btn-close-api-key-prompt');
   const btnCancelApiKey = document.getElementById('btn-cancel-api-key');
   const btnClearApiKey = document.getElementById('btn-clear-api-key');
-  const btnToggleKeyVisibility = document.getElementById('btn-toggle-key-visibility');
   const modalApiKeyError = document.getElementById('modal-api-key-error');
 
   // --- DOM Elements: Home Screen ---
+  const homeWelcomeGreeting = document.getElementById('home-welcome-greeting');
+  const homeHeroPortalLink = document.getElementById('home-hero-portal-link');
   const homePromptInput = document.getElementById('home-prompt-input');
   const btnHomeStart = document.getElementById('btn-home-start');
   const homeChips = document.querySelectorAll('.chip-button');
@@ -262,20 +260,40 @@ document.addEventListener('DOMContentLoaded', () => {
       if (btnUserAvatar) {
         btnUserAvatar.setAttribute('title', `Signed in as ${state.user.full_name} (${state.user.email || ''})`);
       }
+      if (homeWelcomeGreeting) {
+        homeWelcomeGreeting.textContent = `Welcome back, ${firstName}`;
+      }
+      if (homeHeroPortalLink) {
+        homeHeroPortalLink.textContent = 'Account Portal';
+        homeHeroPortalLink.setAttribute('href', '/portal');
+      }
       return;
     }
     if (state.apiKey) {
-      if (userAvatarBadge) userAvatarBadge.textContent = 'Key';
-      const lastFour = state.apiKey.slice(-4);
-      userKeySnippet.textContent = '...' + lastFour;
+      if (userAvatarBadge) userAvatarBadge.textContent = 'Me';
+      userKeySnippet.textContent = 'Signed In';
       if (btnUserAvatar) {
-        btnUserAvatar.setAttribute('title', 'Connected with Server API Key (click to switch account or sign out)');
+        btnUserAvatar.setAttribute('title', 'Signed in (click to manage account or sign out)');
+      }
+      if (homeWelcomeGreeting) {
+        homeWelcomeGreeting.textContent = 'Workspace Connected';
+      }
+      if (homeHeroPortalLink) {
+        homeHeroPortalLink.textContent = 'Switch Account';
+        homeHeroPortalLink.setAttribute('href', '/portal');
       }
     } else {
-      if (userAvatarBadge) userAvatarBadge.textContent = 'Auth';
+      if (userAvatarBadge) userAvatarBadge.textContent = 'Hi';
       userKeySnippet.textContent = 'Sign In';
       if (btnUserAvatar) {
-        btnUserAvatar.setAttribute('title', 'Sign In, Sign Up, or connect with API Key');
+        btnUserAvatar.setAttribute('title', 'Sign In or Create Account');
+      }
+      if (homeWelcomeGreeting) {
+        homeWelcomeGreeting.textContent = 'Personal AI Workspace';
+      }
+      if (homeHeroPortalLink) {
+        homeHeroPortalLink.textContent = 'Sign In / Sign Up';
+        homeHeroPortalLink.setAttribute('href', '/portal?mode=signup');
       }
     }
   }
@@ -307,7 +325,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const modalAlreadyOpen = apiKeyPromptModal && !apiKeyPromptModal.classList.contains('hidden');
         const recentlyPrompted = Date.now() - state.lastAuthPromptAt < 1000;
         if (!modalAlreadyOpen && !recentlyPrompted) {
-          showToast('Authentication required (401). Please enter your API key.', 'toast-error');
+          showToast('Please sign in to continue.', 'toast-error');
           openApiKeyModal();
         }
         return { ok: false, status: 401, data: null };
@@ -426,7 +444,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // --- Modal Management ---
   function switchModalAuthTab(mode) {
-    const target = mode === 'signup' || mode === 'apikey' ? mode : 'signin';
+    const target = mode === 'signup' ? 'signup' : 'signin';
     if (modalApiKeyError) {
       modalApiKeyError.classList.add('hidden');
     }
@@ -437,18 +455,12 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     if (authPanelSignIn) authPanelSignIn.classList.toggle('hidden', target !== 'signin');
     if (authPanelSignUp) authPanelSignUp.classList.toggle('hidden', target !== 'signup');
-    if (authPanelApiKey) authPanelApiKey.classList.toggle('hidden', target !== 'apikey');
   }
 
   function openApiKeyModal(preferredTab = null) {
     if (apiKeyPromptModal) {
-      if (promptApiKeyInput) {
-        promptApiKeyInput.value = state.user ? '' : state.apiKey;
-        promptApiKeyInput.type = 'password';
-      }
       if (signInPasswordInput) signInPasswordInput.type = 'password';
       if (signUpPasswordInput) signUpPasswordInput.type = 'password';
-      if (btnToggleKeyVisibility) btnToggleKeyVisibility.textContent = 'Show';
       if (btnToggleSignInPw) btnToggleSignInPw.textContent = 'Show';
       if (btnToggleSignUpPw) btnToggleSignUpPw.textContent = 'Show';
 
@@ -468,7 +480,7 @@ document.addEventListener('DOMContentLoaded', () => {
           modalSignedInText.textContent = `${state.user.full_name} (${state.user.email || ''})`;
           modalSignedInBanner.classList.remove('hidden');
         } else if (state.apiKey) {
-          modalSignedInText.textContent = `Connected via Server API Key (...${state.apiKey.slice(-4)})`;
+          modalSignedInText.textContent = 'Connected to your workspace';
           modalSignedInBanner.classList.remove('hidden');
         } else {
           modalSignedInBanner.classList.add('hidden');
@@ -481,12 +493,12 @@ document.addEventListener('DOMContentLoaded', () => {
         btnModalSignUp.disabled = !allowSignup;
       }
 
-      const defaultTab = preferredTab || (state.apiKey && !state.user ? 'apikey' : 'signin');
+      const defaultTab = preferredTab === 'signup' ? 'signup' : 'signin';
       switchModalAuthTab(defaultTab);
 
       const mustAuthenticate = Boolean(state.authRequired && !state.apiKey);
       if (btnClearApiKey) {
-        btnClearApiKey.textContent = state.user ? 'Sign Out' : 'Clear Key';
+        btnClearApiKey.textContent = 'Sign Out';
         btnClearApiKey.classList.toggle('hidden', !state.apiKey);
       }
       if (btnCancelApiKey) {
@@ -497,9 +509,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       state.lastAuthPromptAt = Date.now();
       apiKeyPromptModal.classList.remove('hidden');
-      if (defaultTab === 'apikey' && promptApiKeyInput) {
-        promptApiKeyInput.focus();
-      } else if (defaultTab === 'signup' && signUpNameInput) {
+      if (defaultTab === 'signup' && signUpNameInput) {
         signUpNameInput.focus();
       } else if (signInEmailInput) {
         signInEmailInput.focus();
@@ -746,7 +756,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     bindModalPasswordToggle(btnToggleSignInPw, signInPasswordInput);
     bindModalPasswordToggle(btnToggleSignUpPw, signUpPasswordInput);
-    bindModalPasswordToggle(btnToggleKeyVisibility, promptApiKeyInput);
 
     if (btnCancelApiKey) {
       btnCancelApiKey.addEventListener('click', () => {
@@ -756,7 +765,7 @@ document.addEventListener('DOMContentLoaded', () => {
           setApiKey('');
           closeApiKeyModal();
           if (hadKey) {
-            showToast('Switched to anonymous mode.', 'toast-info');
+            showToast('Switched to guest mode.', 'toast-info');
             loadDashboardData();
           }
         }
@@ -766,6 +775,19 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnClearApiKey) {
       btnClearApiKey.addEventListener('click', async () => {
         const currentToken = state.apiKey;
+        // Clear local credentials immediately so reloads or parallel requests never reuse a signed-out token
+        setUserProfile(null);
+        setApiKey('');
+        if (signInPasswordInput) signInPasswordInput.value = '';
+        if (modalApiKeyError) modalApiKeyError.classList.add('hidden');
+        if (!state.authRequired) {
+          closeApiKeyModal();
+          showToast('Signed out. Continuing in guest mode.', 'toast-info');
+          loadDashboardData();
+        } else {
+          openApiKeyModal('signin');
+          showToast('Signed out. Please sign in or create an account to continue.', 'toast-info');
+        }
         if (currentToken && currentToken.startsWith('eai_usr_')) {
           try {
             await fetch('/auth/logout', {
@@ -773,21 +795,8 @@ document.addEventListener('DOMContentLoaded', () => {
               headers: { 'Authorization': 'Bearer ' + currentToken }
             });
           } catch (_err) {
-            // proceed clearing local credentials cleanly
+            // Local session is already cleared cleanly
           }
-        }
-        setUserProfile(null);
-        setApiKey('');
-        if (promptApiKeyInput) promptApiKeyInput.value = '';
-        if (signInPasswordInput) signInPasswordInput.value = '';
-        if (modalApiKeyError) modalApiKeyError.classList.add('hidden');
-        if (!state.authRequired) {
-          closeApiKeyModal();
-          showToast('Signed out. Switched to anonymous mode.', 'toast-info');
-          loadDashboardData();
-        } else {
-          openApiKeyModal('signin');
-          showToast('Signed out. Sign in or enter an API key to reconnect.', 'toast-info');
         }
       });
     }
@@ -929,87 +938,6 @@ document.addEventListener('DOMContentLoaded', () => {
           state.isVerifyingApiKey = false;
           btnModalSignUp.disabled = state.allowSignup === false;
           btnModalSignUp.textContent = 'Create Account';
-        }
-      });
-    }
-
-    if (btnSavePromptKey && promptApiKeyInput) {
-      btnSavePromptKey.addEventListener('click', async () => {
-        if (state.isVerifyingApiKey) return;
-        const enteredKey = normalizeApiKeyInput(promptApiKeyInput.value);
-        if (promptApiKeyInput.value !== enteredKey) {
-          promptApiKeyInput.value = enteredKey;
-        }
-        if (modalApiKeyError) {
-          modalApiKeyError.classList.add('hidden');
-        }
-        if (!enteredKey && state.authRequired) {
-          if (modalApiKeyError) {
-            modalApiKeyError.textContent = 'Please enter the APP_API_KEY printed in your terminal or saved in .env.';
-            modalApiKeyError.classList.remove('hidden');
-          }
-          promptApiKeyInput.focus();
-          return;
-        }
-
-        if (enteredKey) {
-          state.isVerifyingApiKey = true;
-          btnSavePromptKey.disabled = true;
-          btnSavePromptKey.textContent = 'Verifying...';
-          try {
-            const checkRes = await fetch('/auth/status', {
-              headers: { 'Authorization': 'Bearer ' + enteredKey }
-            });
-            if (checkRes.status === 401) {
-              if (modalApiKeyError) {
-                modalApiKeyError.textContent = 'Invalid API key. Check APP_API_KEY in .env (note: use APP_API_KEY, not GEMINI_API_KEY).';
-                modalApiKeyError.classList.remove('hidden');
-              }
-              promptApiKeyInput.focus();
-              return;
-            }
-            if (checkRes.status === 429) {
-              if (modalApiKeyError) {
-                modalApiKeyError.textContent = 'Rate limit exceeded while verifying key. Please wait a moment and try again.';
-                modalApiKeyError.classList.remove('hidden');
-              }
-              return;
-            }
-            if (!checkRes.ok) {
-              if (modalApiKeyError) {
-                modalApiKeyError.textContent = `Server error (${checkRes.status}) while verifying key. Please try again.`;
-                modalApiKeyError.classList.remove('hidden');
-              }
-              return;
-            }
-          } catch (err) {
-            if (modalApiKeyError) {
-              modalApiKeyError.textContent = 'Unable to reach server to verify API key: ' + err.message;
-              modalApiKeyError.classList.remove('hidden');
-            }
-            return;
-          } finally {
-            state.isVerifyingApiKey = false;
-            btnSavePromptKey.disabled = false;
-            btnSavePromptKey.textContent = 'Save & Connect';
-          }
-        }
-
-        const remember = shouldRememberApiKey();
-        setUserProfile(null, remember);
-        setApiKey(enteredKey, remember);
-        closeApiKeyModal();
-        showToast(
-          enteredKey ? 'Connected with valid API key.' : 'Connected anonymously (open development mode).',
-          enteredKey ? 'toast-success' : 'toast-info'
-        );
-        loadDashboardData();
-      });
-
-      promptApiKeyInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          btnSavePromptKey.click();
         }
       });
     }
@@ -1217,7 +1145,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function executeAssistantTask(userMessage) {
     if (!userMessage || state.isTaskRunning) return;
     if (state.authRequired && !state.apiKey) {
-      showToast('Please enter your APP_API_KEY to run tasks.', 'toast-error');
+      showToast('Please sign in or create an account to start a task.', 'toast-error');
       openApiKeyModal();
       return;
     }
@@ -1280,7 +1208,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (!res.ok) {
       let errMessage = 'Failed to execute task.';
-      if (res.status === 401) errMessage = 'Authentication failed. Please configure your API key.';
+      if (res.status === 401) errMessage = 'Your session expired. Please sign in again.';
       else if (res.status === 403) errMessage = 'Access denied (403). Admin privileges may be required.';
       else if (res.status === 429) {
         errMessage = res.detail || `Rate limit or quota exceeded (429). Retry after ${res.retryAfter || 30} seconds.`;

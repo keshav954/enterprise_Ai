@@ -367,13 +367,16 @@ def test_screen_4_library_loads_and_calls_knowledge_base(browser_context, live_s
 
 
 def test_dashboard_prompts_for_api_key_on_first_load(browser_context, live_server_url, monkeypatch):
-    """When APP_API_KEY is configured, prompt once, normalize pasted keys, persist across tabs/reloads, and support Clear Key."""
+    """When auth is active, dashboard shows user-friendly Sign In / Sign Up portal (no APP_API_KEY option) and persists login."""
     from app.config.settings import settings
 
     valid_key = "test-first-run-key-1234567890123456"
     monkeypatch.setattr(settings, "app_api_key", valid_key)
+    monkeypatch.setattr(settings, "allow_public_signup", True)
     page = browser_context.new_page()
     page2 = None
+    email = "dashboard-modal-user@company.com"
+    password = "UserFriendlyPass!123"
     try:
         page.goto(f"{live_server_url}/dashboard")
 
@@ -383,24 +386,35 @@ def test_dashboard_prompts_for_api_key_on_first_load(browser_context, live_serve
         assert "hidden" in (page.locator("#btn-cancel-api-key").get_attribute("class") or "")
         assert page.locator("#remember-api-key-checkbox").is_checked()
 
-        # Switch to the API Key tab inside the Sign In / Sign Up Portal modal
-        page.locator("#auth-tab-apikey").click()
+        # APP_API_KEY option must be completely removed from the UI
+        assert page.locator("#auth-tab-apikey").count() == 0
+        assert page.locator("#prompt-api-key-input").count() == 0
+        assert "APP_API_KEY" not in modal.inner_text()
 
-        # Invalid key stays on modal and displays inline error
-        page.locator("#prompt-api-key-input").fill("wrong-key")
-        page.locator("#btn-save-prompt-key").click()
+        # Sign In with bad password shows friendly inline error
+        page.locator("#signin-email-input").fill(email)
+        page.locator("#signin-password-input").fill("wrong-password")
+        page.locator("#btn-modal-signin").click()
         err_box = page.locator("#modal-api-key-error")
         err_box.wait_for(state="visible", timeout=5000)
-        assert "Invalid API key" in err_box.inner_text()
+        assert "Invalid email or password" in err_box.inner_text()
         assert "hidden" not in (modal.get_attribute("class") or "")
 
-        # Beginners often paste "APP_API_KEY=..." directly from .env; UI must normalize & accept it
-        page.locator("#prompt-api-key-input").fill(f"APP_API_KEY={valid_key}")
-        with page.expect_response(lambda res: "/auth/status" in res.url and res.status == 200, timeout=8000):
-            page.locator("#btn-save-prompt-key").click()
+        # Create Account directly in the dashboard portal modal
+        page.locator("#auth-tab-signup").click()
+        page.locator("#signup-name-input").fill("Aarav Sharma")
+        page.locator("#signup-email-input").fill(email)
+        page.locator("#signup-password-input").fill(password)
+        page.locator("#signup-confirm-input").fill(password)
+        with page.expect_response(lambda res: "/auth/signup" in res.url and res.status == 201, timeout=8000):
+            page.locator("#btn-modal-signup").click()
         modal.wait_for(state="hidden", timeout=5000)
+        page.wait_for_function(
+            "() => document.querySelector('#home-welcome-greeting')?.textContent?.includes('Welcome back, Aarav')",
+            timeout=5000,
+        )
 
-        # Opening a new tab or reloading must stay signed in without showing Save & Connect again
+        # Opening a new tab or reloading stays signed in with personalized dashboard greeting
         page2 = browser_context.new_page()
         with page2.expect_response(lambda res: "/auth/status" in res.url and res.status == 200, timeout=8000):
             page2.goto(f"{live_server_url}/dashboard")
@@ -409,7 +423,7 @@ def test_dashboard_prompts_for_api_key_on_first_load(browser_context, live_serve
             timeout=5000,
         )
         assert "hidden" in (page2.locator("#api-key-prompt-modal").get_attribute("class") or "")
-        assert valid_key[-4:] in page2.locator("#user-key-snippet").inner_text()
+        assert "Aarav" in page2.locator("#user-key-snippet").inner_text()
 
         page2.reload()
         page2.wait_for_function(
@@ -418,22 +432,23 @@ def test_dashboard_prompts_for_api_key_on_first_load(browser_context, live_serve
         )
         assert "hidden" in (page2.locator("#api-key-prompt-modal").get_attribute("class") or "")
 
-        # Clear Key removes saved credentials and prompts again
+        # Sign Out clears saved session and prompts again
         page2.locator("#btn-user-avatar").click()
         page2.locator("#btn-clear-api-key").wait_for(state="visible", timeout=5000)
-        page2.locator("#btn-clear-api-key").click()
+        with page2.expect_response(lambda res: "/auth/logout" in res.url and res.status == 200, timeout=5000):
+            page2.locator("#btn-clear-api-key").click()
         page2.locator("#api-key-prompt-modal").wait_for(state="visible", timeout=5000)
         assert page2.evaluate("() => localStorage.getItem('enterprise_ai_api_key')") is None
         assert page2.evaluate("() => sessionStorage.getItem('enterprise_ai_api_key')") is None
     finally:
         if page2 is not None and not page2.is_closed():
             page2.evaluate(
-                "() => { localStorage.removeItem('enterprise_ai_api_key'); sessionStorage.removeItem('enterprise_ai_api_key'); }"
+                "() => { localStorage.removeItem('enterprise_ai_api_key'); sessionStorage.removeItem('enterprise_ai_api_key'); localStorage.removeItem('enterprise_ai_user_profile'); sessionStorage.removeItem('enterprise_ai_user_profile'); }"
             )
             page2.close()
         if not page.is_closed():
             page.evaluate(
-                "() => { localStorage.removeItem('enterprise_ai_api_key'); sessionStorage.removeItem('enterprise_ai_api_key'); }"
+                "() => { localStorage.removeItem('enterprise_ai_api_key'); sessionStorage.removeItem('enterprise_ai_api_key'); localStorage.removeItem('enterprise_ai_user_profile'); sessionStorage.removeItem('enterprise_ai_user_profile'); }"
             )
             page.close()
 
@@ -497,9 +512,11 @@ def test_portal_signup_signin_signout_and_persistence(browser_context, live_serv
     email = "portal-e2e@company.com"
     password = "PortalPassword!123"
     try:
-        # 1. Open dedicated Sign Up portal (/portal?mode=signup)
+        # 1. Open dedicated Sign Up portal (/portal?mode=signup) and ensure APP_API_KEY option is removed
         page.goto(f"{live_server_url}/portal?mode=signup")
         page.wait_for_selector("#portal-signup-name", timeout=8000)
+        assert page.locator("#portal-tab-apikey").count() == 0
+        assert "APP_API_KEY" not in page.locator("body").inner_text()
 
         page.locator("#portal-signup-name").fill("Keshav Portal")
         page.locator("#portal-signup-email").fill(email)

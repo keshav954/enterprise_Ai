@@ -14,7 +14,7 @@
   <script src="/static/vendor/marked.min.js"></script>
 
   <!-- Main Stylesheet -->
-  <link rel="stylesheet" href="/static/style.css?v=6">
+  <link rel="stylesheet" href="/static/style.css?v=7">
 </head>
 <body>
   <!-- File Protocol Warning Banner -->
@@ -77,8 +77,8 @@
           </svg>
         </button>
 
-        <button type="button" class="avatar-pill" id="btn-user-avatar" aria-label="Sign in, sign up, or manage access" title="Sign In / Sign Up / Manage Key">
-          <span class="avatar-badge" id="user-avatar-badge">Auth</span>
+        <button type="button" class="avatar-pill" id="btn-user-avatar" aria-label="Sign in, create account, or manage profile" title="Sign In or Create Account">
+          <span class="avatar-badge" id="user-avatar-badge">Hi</span>
           <span class="avatar-key-snippet" id="user-key-snippet">Sign In</span>
         </button>
       </div>
@@ -94,22 +94,26 @@
           <!-- Hero Navy Tile: What should we get done today? -->
           <div class="tile tile-hero">
             <div class="hero-header">
+              <div class="hero-welcome-row">
+                <span class="hero-welcome-pill" id="home-welcome-greeting">Personal AI Workspace</span>
+                <a href="/portal?mode=signup" class="hero-portal-cta" id="home-hero-portal-link">Sign In / Sign Up</a>
+              </div>
               <h1 class="hero-title">What should we get done today?</h1>
-              <p class="hero-subtitle">Ask questions, run multi-step analytical tasks, or inspect enterprise operations.</p>
+              <p class="hero-subtitle">Ask everyday questions, analyze spreadsheets and reports, or look up company policies in one place.</p>
             </div>
             
             <div class="hero-composer">
-              <textarea id="home-prompt-input" rows="3" placeholder="Describe a business goal, data file to inspect, or policy query..." aria-label="Task or question prompt"></textarea>
+              <textarea id="home-prompt-input" rows="3" placeholder="Ask anything — e.g. 'Summarize company leave policy' or 'Analyze my sales report'..." aria-label="Task or question prompt"></textarea>
               <div class="hero-composer-footer">
                 <div class="hero-chips" role="group" aria-label="Quick suggestions">
                   <button type="button" class="chip-button" data-prompt="Analyze monthly_sales.csv and summarize restocking recommendations">
-                    Analyze monthly_sales.csv
+                    Analyze monthly sales
                   </button>
                   <button type="button" class="chip-button" data-prompt="Search company handbook for remote work and leave policies">
-                    Summarize handbook policies
+                    Summarize leave policies
                   </button>
-                  <button type="button" class="chip-button" data-prompt="Inspect workspace files and outline the data architecture">
-                    Inspect workspace architecture
+                  <button type="button" class="chip-button" data-prompt="Inspect workspace files and outline what documents are available">
+                    Review my files
                   </button>
                 </div>
                 <button type="button" class="btn-start" id="btn-home-start">
@@ -171,12 +175,12 @@
 
               <div class="knowledge-metrics">
                 <div class="metric-row">
-                  <span class="metric-label">Semantic Chunks</span>
+                  <span class="metric-label">Document Sections</span>
                   <span class="metric-value" id="home-kb-chunk-count">0</span>
                 </div>
                 <div class="metric-row">
-                  <span class="metric-label">Vector Storage</span>
-                  <span class="metric-value font-mono">SQLite + NumPy</span>
+                  <span class="metric-label">Smart Search</span>
+                  <span class="metric-value">Fast Local Index</span>
                 </div>
                 <div class="metric-row">
                   <span class="metric-label">Status</span>
@@ -212,19 +216,19 @@
             
             <div class="usage-stats-grid">
               <div class="usage-card">
-                <span class="usage-label">Foundation Model</span>
+                <span class="usage-label">AI Assistant</span>
                 <span class="usage-value font-mono" id="home-usage-model">Loading...</span>
               </div>
               <div class="usage-card">
-                <span class="usage-label">Enterprise Tools</span>
+                <span class="usage-label">Available Tools</span>
                 <span class="usage-value font-mono" id="home-usage-tools">0</span>
               </div>
               <div class="usage-card">
-                <span class="usage-label">Requests Today</span>
+                <span class="usage-label">Messages Today</span>
                 <span class="usage-value font-mono" id="home-usage-requests">0</span>
               </div>
               <div class="usage-card">
-                <span class="usage-label">Active Workflows</span>
+                <span class="usage-label">Saved Tasks</span>
                 <span class="usage-value font-mono" id="home-usage-workflows">0</span>
               </div>
             </div>
@@ -419,12 +423,12 @@
               <span class="lib-stat-number" id="lib-stat-docs">0</span>
             </div>
             <div class="lib-stat-card">
-              <span class="lib-stat-label">Indexed Chunks</span>
+              <span class="lib-stat-label">Searchable Sections</span>
               <span class="lib-stat-number" id="lib-stat-chunks">0</span>
             </div>
             <div class="lib-stat-card">
-              <span class="lib-stat-label">Index Embedding Dimension</span>
-              <span class="lib-stat-number font-mono">384</span>
+              <span class="lib-stat-label">Search Engine</span>
+              <span class="lib-stat-number">Ready</span>
             </div>
             <div class="lib-stat-card" id="lib-stat-admin-card">
               <span class="lib-stat-label">Access Level</span>
@@ -515,13 +519,13 @@
       </div>
     </footer>
 
-    <!-- Global Account & API Key Portal Modal (Backwards-compatible ID: #api-key-prompt-modal) -->
+    <!-- Global Sign In & Sign Up Portal Modal -->
     <div class="modal-backdrop hidden" id="api-key-prompt-modal" role="dialog" aria-modal="true" aria-labelledby="modal-api-title">
       <div class="modal-card">
         <div class="modal-header">
           <div class="modal-title-group">
-            <h3 class="modal-title" id="modal-api-title">Sign In &amp; Access Portal</h3>
-            <span class="subtext">Sign in with your account, create a new user account, or connect with an enterprise <code>APP_API_KEY</code>.</span>
+            <h3 class="modal-title" id="modal-api-title">Sign In or Create Account</h3>
+            <span class="subtext">Sign in to access your private workspace, saved chats, and uploaded documents.</span>
           </div>
           <button type="button" class="btn-icon" id="btn-close-api-key-prompt" aria-label="Close dialog">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -538,15 +542,14 @@
             </div>
           </div>
 
-          <div class="auth-tabs" role="tablist" aria-label="Sign in method">
+          <div class="auth-tabs auth-tabs-2" role="tablist" aria-label="Account access options">
             <button type="button" class="auth-tab-btn active" id="auth-tab-signin" data-auth-tab="signin" role="tab" aria-selected="true">Sign In</button>
-            <button type="button" class="auth-tab-btn" id="auth-tab-signup" data-auth-tab="signup" role="tab" aria-selected="false">Sign Up</button>
-            <button type="button" class="auth-tab-btn" id="auth-tab-apikey" data-auth-tab="apikey" role="tab" aria-selected="false">API Key</button>
+            <button type="button" class="auth-tab-btn" id="auth-tab-signup" data-auth-tab="signup" role="tab" aria-selected="false">Create Account</button>
           </div>
 
           <form class="auth-panel" id="auth-panel-signin" novalidate>
             <div class="auth-field-group">
-              <label for="signin-email-input" class="form-label">Work Email</label>
+              <label for="signin-email-input" class="form-label">Email Address</label>
               <input type="email" id="signin-email-input" class="form-input" placeholder="you@company.com" autocomplete="email" required />
             </div>
             <div class="auth-field-group">
@@ -561,7 +564,7 @@
 
           <form class="auth-panel hidden" id="auth-panel-signup" novalidate>
             <div class="auth-notice hidden" id="modal-signup-disabled-note">
-              Self-service sign-up is disabled on this server. Please use an administrator-issued API key.
+              Self-service sign-up is currently disabled on this server. Please contact your administrator.
             </div>
             <div class="auth-field-group">
               <label for="signup-name-input" class="form-label">Full Name</label>
@@ -572,7 +575,7 @@
               <input type="email" id="signup-email-input" class="form-input" placeholder="you@company.com" autocomplete="email" required />
             </div>
             <div class="auth-field-group">
-              <label for="signup-password-input" class="form-label">Password (min 8 characters)</label>
+              <label for="signup-password-input" class="form-label">Password (at least 8 characters)</label>
               <div class="input-with-button">
                 <input type="password" id="signup-password-input" class="form-input" placeholder="Create a strong password" autocomplete="new-password" minlength="8" required />
                 <button type="button" class="btn-outline-sm" id="btn-toggle-signup-pw">Show</button>
@@ -580,26 +583,16 @@
             </div>
             <div class="auth-field-group">
               <label for="signup-confirm-input" class="form-label">Confirm Password</label>
-              <input type="password" id="signup-confirm-input" class="form-input" placeholder="Re-enter password" autocomplete="new-password" minlength="8" required />
+              <input type="password" id="signup-confirm-input" class="form-input" placeholder="Re-enter your password" autocomplete="new-password" minlength="8" required />
             </div>
             <button type="submit" class="btn-primary auth-submit-btn" id="btn-modal-signup">Create Account</button>
           </form>
 
-          <div class="auth-panel hidden" id="auth-panel-apikey">
-            <label for="prompt-api-key-input" class="form-label">Server Access Key (APP_API_KEY)</label>
-            <div class="input-with-button">
-              <input type="password" id="prompt-api-key-input" class="form-input font-mono" placeholder="Paste APP_API_KEY here" autocomplete="off" />
-              <button type="button" class="btn-outline-sm" id="btn-toggle-key-visibility" aria-label="Toggle password visibility">Show</button>
-            </div>
-            <p class="modal-hint">Use your server <code>APP_API_KEY</code> or CLI-issued key (not your <code>GEMINI_API_KEY</code>).</p>
-            <button type="button" class="btn-primary auth-submit-btn" id="btn-save-prompt-key">Save & Connect</button>
-          </div>
-
           <label class="modal-remember-row" for="remember-api-key-checkbox">
             <input type="checkbox" id="remember-api-key-checkbox" checked />
-            <span>Remember session on this browser (stay signed in across reloads &amp; new tabs)</span>
+            <span>Keep me signed in on this browser</span>
           </label>
-          <p class="modal-hint">Stored only in your browser and never transmitted to external trackers.</p>
+          <p class="modal-hint">Your session is saved only on this browser and never shared with third-party trackers.</p>
           <div class="modal-error hidden" id="modal-api-key-error" role="alert"></div>
         </div>
 
@@ -607,7 +600,7 @@
           <a href="/portal" class="btn-link" id="btn-open-full-portal">Open Full Portal (/portal)</a>
           <div class="auth-session-actions">
             <button type="button" class="btn-outline hidden" id="btn-clear-api-key">Sign Out</button>
-            <button type="button" class="btn-outline" id="btn-cancel-api-key">Continue as Anonymous</button>
+            <button type="button" class="btn-outline" id="btn-cancel-api-key">Continue as Guest</button>
           </div>
         </div>
       </div>
@@ -628,10 +621,10 @@
           </button>
         </div>
         <div class="modal-body modal-body-scroll">
-          <h4>1. Data Isolation & Storage</h4>
-          <p>Chat sessions, persistent memory, and workspace directories are partitioned strictly by caller API key hash. No user has access to another user's workspace files or task workflows.</p>
+          <h4>1. Account &amp; Data Isolation</h4>
+          <p>Chat sessions, saved history, and workspace folders are strictly isolated per user account. No user can view or access another user's private files or task history.</p>
           <h4>2. Zero External Tracking</h4>
-          <p>This application does not load third-party ad pixels, external telemetry, or marketing cookies. API credentials remain in your browser storage only and are never shared with third-party services.</p>
+          <p>This application does not load third-party ad pixels, external telemetry, or marketing cookies. Your sign-in session remains only in your browser storage.</p>
           <h4>3. User Data Deletion</h4>
           <p>Users may delete their sessions and stored message histories at any time through the Assistant interface or the DELETE /chat/{session_id} API endpoint.</p>
         </div>
@@ -647,6 +640,6 @@
   </div>
 
   <!-- Main Controller Script -->
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>
