@@ -33,7 +33,7 @@ jobs:
 
       - name: Create or update Pull Request automatically
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.PR_TOKEN || secrets.GITHUB_TOKEN }}
           BRANCH: ${{ github.ref_name }}
           BASE_BRANCH: main
         run: |
@@ -51,7 +51,7 @@ jobs:
             --base "${BASE_BRANCH}" \
             --state open \
             --json url \
-            --jq '.[0].url // empty')
+            --jq '.[0].url // empty' || true)
 
           if [ -z "${PR_URL}" ]; then
             echo "Creating Pull Request from '${BRANCH}' into '${BASE_BRANCH}'..."
@@ -65,8 +65,17 @@ jobs:
 
             if [ ${CREATE_RC} -ne 0 ]; then
               echo "${CREATE_OUT}"
-              if echo "${CREATE_OUT}" | grep -qi "not permitted to create or approve pull requests"; then
+              if echo "${CREATE_OUT}" | grep -qiE "not permitted to create or approve pull requests|Resource not accessible by integration"; then
+                {
+                  echo "### Manual GitHub Setting Needed Once"
+                  echo "GitHub blocked \`GITHUB_TOKEN\` from creating a PR automatically for \`${BRANCH}\`."
+                  echo ""
+                  echo "Enable **Allow GitHub Actions to create and approve pull requests** in:"
+                  echo "**Repository Settings -> Actions -> General -> Workflow permissions**"
+                  echo "(or add a \`GH_PAT\` repository secret)."
+                } >> "${GITHUB_STEP_SUMMARY}"
                 echo "::warning::Enable 'Allow GitHub Actions to create and approve pull requests' in Repository Settings -> Actions -> General -> Workflow permissions."
+                exit 0
               fi
               exit ${CREATE_RC}
             fi
@@ -86,6 +95,15 @@ jobs:
             echo "Auto-merge enabled cleanly: ${MERGE_OUT}"
           else
             echo "Auto-merge status note: ${MERGE_OUT}"
-            echo "Attempting immediate squash merge if no checks block it..."
-            gh pr merge "${PR_URL}" --squash --delete-branch || echo "::notice::PR created (${PR_URL}); enable 'Allow auto-merge' in GitHub Settings -> General to merge automatically after CI."
+            set +e
+            gh pr merge "${PR_URL}" --squash --delete-branch >/dev/null 2>&1
+            DIRECT_RC=$?
+            set -e
+            if [ ${DIRECT_RC} -ne 0 ]; then
+              {
+                echo "### Pull Request Created: ${PR_URL}"
+                echo "If auto-merge did not arm automatically, enable **Allow auto-merge** in **Settings -> General -> Pull Requests** (or add \`GH_PAT\`)."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              echo "::notice::PR ready (${PR_URL}); enable 'Allow auto-merge' in GitHub Settings -> General to merge automatically after CI."
+            fi
           fi
