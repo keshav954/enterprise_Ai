@@ -28,6 +28,10 @@ jobs:
       - name: Install dependencies (locked Docker parity + Dev/Playwright)
         run: |
           python -m pip install --upgrade pip
+          if [ "${{ github.actor }}" = "dependabot[bot]" ]; then
+            pip install uv
+            uv pip compile requirements.txt --universal --python-version 3.13 --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -o requirements.lock
+          fi
           pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.lock
           pip install -c requirements.lock -r requirements-dev.txt
           pip check

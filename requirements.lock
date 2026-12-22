@@ -38,7 +38,7 @@ distro==1.9.0
     # via google-genai
 et-xmlfile==2.0.0
     # via openpyxl
-fastapi==0.165.1
+fastapi==0.168.3
     # via -r requirements.txt
 filelock==4.3.2
     # via
@@ -145,7 +145,7 @@ pydantic-settings==2.16.4
     # via -r requirements.txt
 pygments==2.21.0
     # via rich
-pypdf==7.2.0
+pypdf==7.4.1
     # via -r requirements.txt
 python-dateutil==4.0.0
     # via pandas
@@ -155,7 +155,7 @@ python-dotenv==1.2.4
     # via
     #   -r requirements.txt
     #   pydantic-settings
-python-multipart==0.0.34
+python-multipart==0.0.37
     # via -r requirements.txt
 pyyaml==6.0.4
     # via
@@ -242,7 +242,7 @@ tzdata==2026.6
     #   python-dateutil
 urllib3==2.8.0
     # via requests
-uvicorn==0.55.0
+uvicorn==0.58.0
     # via -r requirements.txt
 websockets==16.1.1
     # via google-genai
