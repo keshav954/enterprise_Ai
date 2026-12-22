@@ -2,9 +2,13 @@ name: CI Pipeline
 
 on:
   push:
-    branches: [ "main", "feature/hardening", "fix/*" ]
+    branches: [ "main", "feature/*", "feat/*", "fix/*" ]
   pull_request:
-    branches: [ "main", "feature/hardening", "fix/*" ]
+    branches: [ "main", "feature/*", "feat/*", "fix/*" ]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint-and-test:

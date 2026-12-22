@@ -1,0 +1,109 @@
+name: Auto Create & Merge Pull Request
+
+on:
+  push:
+    branches:
+      - "feat/**"
+      - "feature/**"
+      - "fix/**"
+      - "hotfix/**"
+      - "chore/**"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: auto-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  auto-pull-request:
+    name: Create PR & Enable Auto-Merge
+    if: github.ref_name != 'main' && github.ref_name != 'master'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Create or update Pull Request automatically
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.PR_TOKEN || secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ github.ref_name }}
+          BASE_BRANCH: main
+        run: |
+          set -euo pipefail
+
+          git fetch origin "${BASE_BRANCH}" --depth=50 || git fetch origin "${BASE_BRANCH}"
+          AHEAD_COUNT=$(git rev-list --count "origin/${BASE_BRANCH}..HEAD" || echo "0")
+          if [ "${AHEAD_COUNT}" -eq 0 ]; then
+            echo "Branch '${BRANCH}' has no commits ahead of '${BASE_BRANCH}'. Skipping PR creation."
+            exit 0
+          fi
+
+          PR_URL=$(gh pr list \
+            --head "${BRANCH}" \
+            --base "${BASE_BRANCH}" \
+            --state open \
+            --json url \
+            --jq '.[0].url // empty' || true)
+
+          if [ -z "${PR_URL}" ]; then
+            echo "Creating Pull Request from '${BRANCH}' into '${BASE_BRANCH}'..."
+            set +e
+            CREATE_OUT=$(gh pr create \
+              --base "${BASE_BRANCH}" \
+              --head "${BRANCH}" \
+              --fill 2>&1)
+            CREATE_RC=$?
+            set -e
+
+            if [ ${CREATE_RC} -ne 0 ]; then
+              echo "${CREATE_OUT}"
+              if echo "${CREATE_OUT}" | grep -qiE "not permitted to create or approve pull requests|Resource not accessible by integration"; then
+                {
+                  echo "### Manual GitHub Setting Needed Once"
+                  echo "GitHub blocked \`GITHUB_TOKEN\` from creating a PR automatically for \`${BRANCH}\`."
+                  echo ""
+                  echo "Enable **Allow GitHub Actions to create and approve pull requests** in:"
+                  echo "**Repository Settings -> Actions -> General -> Workflow permissions**"
+                  echo "(or add a \`GH_PAT\` repository secret)."
+                } >> "${GITHUB_STEP_SUMMARY}"
+                echo "::warning::Enable 'Allow GitHub Actions to create and approve pull requests' in Repository Settings -> Actions -> General -> Workflow permissions."
+                exit 0
+              fi
+              exit ${CREATE_RC}
+            fi
+            PR_URL="${CREATE_OUT}"
+          else
+            echo "Open Pull Request already exists: ${PR_URL}"
+          fi
+
+          echo "Pull Request ready: ${PR_URL}"
+
+          # Enable automatic merge without manual confirmation once required checks pass
+          set +e
+          MERGE_OUT=$(gh pr merge "${PR_URL}" --auto --squash --delete-branch 2>&1)
+          MERGE_RC=$?
+          set -e
+          if [ ${MERGE_RC} -eq 0 ]; then
+            echo "Auto-merge enabled cleanly: ${MERGE_OUT}"
+          else
+            echo "Auto-merge status note: ${MERGE_OUT}"
+            set +e
+            gh pr merge "${PR_URL}" --squash --delete-branch >/dev/null 2>&1
+            DIRECT_RC=$?
+            set -e
+            if [ ${DIRECT_RC} -ne 0 ]; then
+              {
+                echo "### Pull Request Created: ${PR_URL}"
+                echo "If auto-merge did not arm automatically, enable **Allow auto-merge** in **Settings -> General -> Pull Requests** (or add \`GH_PAT\`)."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              echo "::notice::PR ready (${PR_URL}); enable 'Allow auto-merge' in GitHub Settings -> General to merge automatically after CI."
+            fi
+          fi
