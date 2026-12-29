@@ -20,6 +20,7 @@ MODEL_DIR = PROJECT_ROOT / "data" / "models"
 MODEL_FILENAME = "task_delay_model.joblib"
 METADATA_FILENAME = "task_delay_metadata.json"
 DEFAULT_DATASET_PATH = PROJECT_ROOT / "samples" / "datasets" / "operations_tasks_history.csv"
+KAGGLE_DATASET_PATH = PROJECT_ROOT / "data" / "datasets" / "kaggle_operations_tasks.csv"
 
 CATEGORICAL_FEATURES: List[str] = ["Department", "Priority"]
 NUMERIC_FEATURES: List[str] = [
@@ -192,13 +193,14 @@ def ensure_default_model_trained(model_dir: Optional[Path] = None) -> Dict[str, 
     with _train_lock:
         if model_path.exists():
             return {"status": "already_trained", **get_model_info(model_dir=target_dir)}
-        if not DEFAULT_DATASET_PATH.exists():
+        chosen_dataset = KAGGLE_DATASET_PATH if KAGGLE_DATASET_PATH.exists() else DEFAULT_DATASET_PATH
+        if not chosen_dataset.exists():
             return {
                 "status": "skipped",
                 "trained": False,
-                "message": f"Default dataset missing: {DEFAULT_DATASET_PATH}",
+                "message": f"Default dataset missing: {chosen_dataset}",
             }
-        return train_delay_model(dataset_path=DEFAULT_DATASET_PATH, model_dir=target_dir)
+        return train_delay_model(dataset_path=chosen_dataset, model_dir=target_dir)
 
 
 def _load_bundle(model_dir: Optional[Path] = None) -> Optional[Dict[str, Any]]:

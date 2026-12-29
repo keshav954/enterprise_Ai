@@ -38,6 +38,7 @@ Thumbs.db
 data/chroma/
 data/vectors/
 data/models/
+data/datasets/
 data/backups/
 data/*.xlsx
 knowledge_base/*

@@ -139,6 +139,8 @@ python run.py
 
 # Or with auto-reload for local development:
 python run.py --reload --port 8000
+# Or train the ML delay model directly on the real Kaggle DataCo dataset (~180k orders):
+python scripts/import_kaggle_dataset.py --train
 ```
 
 Open your browser to:
